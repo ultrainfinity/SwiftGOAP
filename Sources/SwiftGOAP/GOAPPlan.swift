@@ -103,10 +103,38 @@ public enum GOAPHierarchyError: Error, Equatable, Sendable {
     /// No sub-plan exists for `subPlanner` from the state it was expanded in.
     /// `depth` is the level of the sub-plan; the top level is 0.
     case refinementFailed(subPlanner: String, depth: Int)
-    /// After `after` was expanded, the state it actually reached no longer
-    /// satisfies the next step's preconditions, or the level's goal. `depth`
-    /// is the level at which that was detected.
+    /// A sub-plan left the level in a state its remaining steps can't run
+    /// from: a later step's preconditions, or the level's goal, no longer
+    /// hold. `after` names the sub-planner whose expansion first made the rest
+    /// of the level unworkable — not necessarily the step right before the
+    /// one that failed. `depth` is the level at which that was detected.
     case inconsistent(after: String, depth: Int)
     /// Expanding `subPlanner` would nest deeper than the allowed `maxDepth`.
     case depthExceeded(subPlanner: String)
+    /// A search gave up after `GOAPPlanner.maxNodes` expansions, so whether a
+    /// plan exists is unknown — unlike `noPlan` and `refinementFailed`, which
+    /// mean the search ran out of states. `subPlanner` is the sub-planner
+    /// whose sub-plan was being searched, or `nil` at the top level; `depth`
+    /// is the level of that search.
+    case nodeLimitReached(subPlanner: String?, depth: Int)
+}
+
+/// What `GOAPPlanner.planHierarchically` does when a level's plan turns out
+/// not to work once its sub-planners are expanded.
+public enum GOAPHierarchyRecovery: Equatable, Sendable {
+    /// Report the failure. Each level is planned exactly once.
+    case none
+    /// Re-plan the rest of the level from the state actually reached, up to
+    /// `maxAttempts` times per level. A sub-planner that could not be expanded
+    /// is left out of the new search at the state where it failed, so the
+    /// level can route around it. When the attempts run out, or no other route
+    /// exists, the failure that triggered the last attempt is reported.
+    case replan(maxAttempts: Int)
+
+    var attempts: Int {
+        switch self {
+        case .none: return 0
+        case .replan(let maxAttempts): return max(0, maxAttempts)
+        }
+    }
 }

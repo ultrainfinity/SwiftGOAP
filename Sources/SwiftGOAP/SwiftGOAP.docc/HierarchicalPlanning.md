@@ -65,25 +65,35 @@ let tasks: [GOAPTask<Prim>] = [
     .primitive(takeCover), .subPlanner(engage), .primitive(radioIn),
 ]
 
+// Carry out one task from the state the agent is in. A primitive is applied;
+// a composite is refined where it stands and its steps carried out in turn,
+// however deep they nest. Returns false when the world no longer fits.
+func carryOut(_ task: GOAPTask<Prim>, in state: inout BooleanWorldState) -> Bool {
+    switch task {
+    case .primitive(let action):
+        guard state.satisfies(action.preconditions) else { return false }
+        state = state.applying(action.effects)    // a real agent performs the action here
+        return true
+    case .subPlanner(let composite):
+        guard let subPlan = planner.refine(composite, from: state) else { return false }
+        for step in subPlan.actions {
+            guard carryOut(step, in: &state) else { return false }
+        }
+        return true
+    }
+}
+
 guard let top = planner.plan(from: start, goal: goal, actions: tasks) else {
     return    // no plan exists right now
 }
 
 var state = start
 for step in top.actions {
-    if case .subPlanner(let composite) = step {
-        // Execution reached the composite: plan it from the world as it is now.
-        guard let subPlan = planner.refine(composite, from: state) else { break }   // children fell short, re-plan
-        for primitive in subPlan.actions {
-            state = state.applying(primitive.effects)
-        }
-    } else {
-        state = state.applying(step.effects)
-    }
+    guard carryOut(step, in: &state) else { break }    // re-plan from `state`
 }
 ```
 
-A `nil` from `refine` means the children cannot reach the sub-goal from the state at hand; treat it like any failed plan and re-plan the level above.
+The steps `refine` returns are tasks, not primitives: one of them can be a sub-planner again, which is why `carryOut` calls itself instead of applying every step's declared effects. `refine` returns `nil` when the composite's own preconditions don't hold in the state at hand, or when its children cannot reach the sub-goal from there; treat it like any failed plan and re-plan the level above.
 
 ## Expanding the whole hierarchy
 
@@ -100,11 +110,53 @@ let plan = hierarchy.flattened
 // plan.actions.map(\.name) == ["takeCover", "pickupGun", "loadGun", "shootEnemy", "radioIn"]
 ```
 
-The returned ``GOAPHierarchicalPlan`` mirrors the hierarchy: each `.subPlan` step carries the `GOAPSubPlanner` together with the plan it expanded into, `states` holds the trajectory of actual states at every level, and `flattened` collapses the tree into an executable ``GOAPPlan`` whose `totalCost` sums the primitives — not the declared costs of the sub-planners that were expanded. Nothing is replanned automatically, so the result is deterministic; for worlds that change as the agent acts, prefer the lazy `refine`.
+The returned ``GOAPHierarchicalPlan`` mirrors the hierarchy: each `.subPlan` step carries the `GOAPSubPlanner` together with the plan it expanded into, `states` holds the trajectory of actual states at every level, and `flattened` collapses the tree into an executable ``GOAPPlan`` whose `totalCost` sums the primitives — not the declared costs of the sub-planners that were expanded. By default each level is planned exactly once; for worlds that change as the agent acts, prefer the lazy `refine`.
 
 Failure comes back as a ``GOAPHierarchyError``:
 
 - `.noPlan` — the top level has no route to the goal.
 - `.refinementFailed(subPlanner:depth:)` — no sub-plan exists for that sub-planner from the state it was expanded in; `depth` is the level of the sub-plan, with the top level at 0.
-- `.inconsistent(after:depth:)` — the state an expansion actually reached no longer satisfies the next step's preconditions, or the level's own goal.
+- `.inconsistent(after:depth:)` — a sub-plan left the level in a state its remaining steps can't run from: a later step's preconditions, or the level's own goal, no longer hold. `after` names the sub-planner whose expansion first made the rest of the level unworkable, which is not always the step right before the one that failed.
 - `.depthExceeded(subPlanner:)` — expanding that sub-planner would nest deeper than `maxDepth`.
+- `.nodeLimitReached(subPlanner:depth:)` — a search stopped at `maxNodes` expansions, so whether a plan exists is unknown. `subPlanner` is `nil` when it was the top-level search. The limit applies to each search separately: one per level, plus one per recovery attempt.
+
+## Recovering from a failed expansion
+
+A level is planned from what its sub-planners declare, so two things can go wrong once they are expanded: a sub-planner turns out to have no sub-plan, or its sub-plan has a side effect the declaration didn't mention and a later step no longer fits. Pass `recovery: .replan(maxAttempts:)` to have the rest of that level planned again from the state actually reached. A sub-planner that could not be expanded is left out of the new search at the state where it failed, so the level routes around it.
+
+```swift
+let result = planner.planHierarchically(
+    from: start,
+    goal: goal,
+    tasks: tasks,
+    recovery: .replan(maxAttempts: 2)
+)
+```
+
+`maxAttempts` is counted per level. When the attempts run out, or no other route exists, the failure that triggered the last attempt is returned. The result stays deterministic. The default is ``GOAPHierarchyRecovery/none``.
+
+## Costs
+
+The level that contains a sub-planner chooses its route by the sub-planner's cost, while `flattened.totalCost` reports what the primitives cost. A sub-planner declared cheaper than its sub-plan can therefore win over a genuinely cheaper alternative. Two tools keep the two numbers close:
+
+- `dynamicCost:` computes the cost from the state the sub-planner would start in — cheap with a gun already in hand, expensive without one.
+- `withExpandedCost(using:)` returns a copy whose cost in a state is the cost of the primitives it expands into from there. It runs a search for every state in which the level considers the sub-planner, so use it for small sub-hierarchies or for the composites whose declared cost can't be trusted.
+
+```swift
+let honest = engage.withExpandedCost(using: planner)
+let tasks: [GOAPTask<Prim>] = [.subPlanner(honest), .primitive(snipe)]
+```
+
+## Custom composites and dynamic task sets
+
+A type of your own that conforms to ``GOAPCompositeAction`` works with `refine` as it is. To put it in a task set and have `planHierarchically` expand it, wrap it: `GOAPSubPlanner(_:)` accepts any composite whose sub-actions are primitives or tasks and keeps its name, costs, conditions, sub-actions and sub-goal.
+
+```swift
+let tasks: [GOAPTask<Prim>] = [.subPlanner(GOAPSubPlanner(MyComposite())), .primitive(radioIn)]
+```
+
+Task sets don't have to be fixed. `childrenFor:` generates a sub-planner's children per state, and `planHierarchically(from:goal:tasksFor:)` does the same for the top level — the hierarchical counterparts of the `actionsFor:` closure. Both are asked for every state the search visits and must answer the same way each time for the same state.
+
+## Several goals
+
+`planHierarchically(from:goals:tasks:selectingBy:)` picks a goal and returns it with its expanded plan. `.priority` takes the highest-priority goal whose hierarchy expands successfully; `.maxUtility` expands a plan for every goal and maximises `priority - flattened.totalCost`. If no goal can be planned, the failure is that of the highest-priority goal.

@@ -28,6 +28,8 @@ final class SendableConformanceTests: XCTestCase {
         requireSendable(GOAPHierarchicalPlan<BasicAction<RichWorldState>>.self)
         requireSendable(GOAPHierarchyError.self)
         requireSendable(PriorityQueue<Int>.self)
+        requireSendable(GOAPHierarchyRecovery.self)
+        requireSendable(GOAPHierarchyError.self)
     }
 
     private func requireSendable<T: Sendable>(_: T.Type) {}

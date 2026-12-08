@@ -61,7 +61,10 @@ public struct BasicAction<State: WorldState>: GOAPAction, Sendable {
 public protocol GOAPCompositeAction: GOAPAction {
     associatedtype SubAction: GOAPAction where SubAction.State == State
 
-    /// Actions available to the sub-plan when expanding from `state`.
+    /// Actions the sub-plan may take in `state`. Asked for every state the
+    /// sub-plan search visits — like the `actionsFor:` closure of
+    /// `GOAPPlanner.plan` — so the set can depend on where the search is.
+    /// Keep it cheap and deterministic.
     func subActions(in state: State) -> [SubAction]
 
     /// Goal of the sub-plan when the composite starts in `state`. When `State`
@@ -77,52 +80,168 @@ extension GOAPCompositeAction where State: PinnableWorldState {
     }
 }
 
-/// A concrete `GOAPCompositeAction` whose sub-actions are fixed. Its children
-/// are `GOAPTask`s, so a sub-planner can hold primitives and further
-/// sub-planners side by side.
+/// The ready-made `GOAPCompositeAction`. Its children are `GOAPTask`s, so a
+/// sub-planner can hold primitives and further sub-planners side by side.
+///
+/// It is also the form every composite takes inside a task set: wrap a
+/// hand-written `GOAPCompositeAction` with `init(_:)` to put it in a
+/// `GOAPTask` and have `planHierarchically` expand it.
 public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendable {
     public typealias State = Primitive.State
     public typealias SubAction = GOAPTask<Primitive>
 
     public let name: String
+    /// The cost when no `dynamicCost` was given.
     public let cost: Int
     public let preconditions: State.Conditions
     public let effects: State.Effects
-    /// The actions the sub-plan chooses from, whatever state it starts in.
-    public let children: [GOAPTask<Primitive>]
+    private let resolveCost: (@Sendable (State) -> Int)?
+    private let resolveChildren: @Sendable (State) -> [GOAPTask<Primitive>]
     private let resolveSubGoal: @Sendable (State) -> State.Conditions
 
-    /// Creates a sub-planner whose sub-plan aims at `subGoal`, computed from
-    /// the state the sub-planner starts in. Works with any `WorldState`.
+    /// Creates a sub-planner whose children are generated per state.
+    ///
+    /// - Parameters:
+    ///   - name: Identifies the sub-planner in plans and in errors.
+    ///   - cost: The cost the containing level plans with.
+    ///   - dynamicCost: Overrides `cost` with a value computed from the state
+    ///     the sub-planner would start in. The containing level picks its
+    ///     route by this number, so the closer it is to what the sub-plan
+    ///     really costs, the better the route.
+    ///   - preconditions: What must hold for the containing level to use the
+    ///     sub-planner.
+    ///   - effects: What the sub-planner promises to the containing level.
+    ///   - childrenFor: The tasks the sub-plan may take in a given state;
+    ///     asked for every state the sub-plan search visits.
+    ///   - subGoal: The sub-plan's goal, computed from the state the
+    ///     sub-planner starts in.
     public init(
         name: String,
         cost: Int = 1,
+        dynamicCost: (@Sendable (State) -> Int)? = nil,
+        preconditions: State.Conditions,
+        effects: State.Effects,
+        childrenFor: @escaping @Sendable (State) -> [GOAPTask<Primitive>],
+        subGoal: @escaping @Sendable (State) -> State.Conditions
+    ) {
+        self.name = name
+        self.cost = cost
+        self.resolveCost = dynamicCost
+        self.preconditions = preconditions
+        self.effects = effects
+        self.resolveChildren = childrenFor
+        self.resolveSubGoal = subGoal
+    }
+
+    /// Creates a sub-planner with a fixed set of children and an explicit
+    /// sub-goal. Works with any `WorldState`.
+    public init(
+        name: String,
+        cost: Int = 1,
+        dynamicCost: (@Sendable (State) -> Int)? = nil,
         preconditions: State.Conditions,
         effects: State.Effects,
         children: [GOAPTask<Primitive>],
         subGoal: @escaping @Sendable (State) -> State.Conditions
     ) {
-        self.name = name
-        self.cost = cost
-        self.preconditions = preconditions
-        self.effects = effects
-        self.children = children
-        self.resolveSubGoal = subGoal
+        self.init(
+            name: name,
+            cost: cost,
+            dynamicCost: dynamicCost,
+            preconditions: preconditions,
+            effects: effects,
+            childrenFor: { _ in children },
+            subGoal: subGoal
+        )
     }
 
-    public func subActions(in state: State) -> [GOAPTask<Primitive>] { children }
+    /// Wraps a composite whose sub-actions are already tasks, keeping its
+    /// name, costs, conditions, sub-actions and sub-goal.
+    public init<Composite: GOAPCompositeAction>(_ composite: Composite)
+    where Composite.SubAction == GOAPTask<Primitive> {
+        self.init(
+            name: composite.name,
+            cost: composite.cost,
+            dynamicCost: { composite.cost(in: $0) },
+            preconditions: composite.preconditions,
+            effects: composite.effects,
+            childrenFor: { composite.subActions(in: $0) },
+            subGoal: { composite.subGoal(from: $0) }
+        )
+    }
+
+    /// Wraps a composite whose sub-actions are all primitives, keeping its
+    /// name, costs, conditions, sub-actions and sub-goal.
+    public init<Composite: GOAPCompositeAction>(_ composite: Composite)
+    where Composite.SubAction == Primitive {
+        self.init(
+            name: composite.name,
+            cost: composite.cost,
+            dynamicCost: { composite.cost(in: $0) },
+            preconditions: composite.preconditions,
+            effects: composite.effects,
+            childrenFor: { composite.subActions(in: $0).map { .primitive($0) } },
+            subGoal: { composite.subGoal(from: $0) }
+        )
+    }
+
+    public func cost(in state: State) -> Int {
+        resolveCost?(state) ?? cost
+    }
+
+    public func subActions(in state: State) -> [GOAPTask<Primitive>] {
+        resolveChildren(state)
+    }
 
     public func subGoal(from state: State) -> State.Conditions {
         resolveSubGoal(state)
     }
+
+    /// A copy whose cost in a state is the cost of the primitives it expands
+    /// into from there, found by expanding it with `planner`. Where it cannot
+    /// be expanded, the copy keeps this sub-planner's own cost.
+    ///
+    /// With every composite at a level costed this way, the level compares
+    /// real costs instead of declared ones. Each cost lookup runs a search of
+    /// its own, once per state in which the level considers the sub-planner,
+    /// so reserve it for small sub-hierarchies or wrap only the composites
+    /// whose declared cost can't be trusted.
+    public func withExpandedCost(
+        using planner: GOAPPlanner<State>,
+        maxDepth: Int = 16
+    ) -> GOAPSubPlanner<Primitive> {
+        let base = self
+        return GOAPSubPlanner(
+            name: name,
+            cost: cost,
+            dynamicCost: { state in
+                let expansion = planner.planHierarchically(
+                    from: state,
+                    goal: base.subGoal(from: state),
+                    tasksFor: { base.subActions(in: $0) },
+                    maxDepth: maxDepth
+                )
+                if case .success(let plan) = expansion {
+                    return plan.flattened.totalCost
+                }
+                return base.cost(in: state)
+            },
+            preconditions: preconditions,
+            effects: effects,
+            childrenFor: resolveChildren,
+            subGoal: resolveSubGoal
+        )
+    }
 }
 
 extension GOAPSubPlanner where Primitive.State: PinnableWorldState {
-    /// Creates a sub-planner whose sub-plan aims at its own `effects`, pinned
-    /// to the values they produce in the state the sub-planner starts in.
+    /// Creates a sub-planner with a fixed set of children whose sub-plan aims
+    /// at its own `effects`, pinned to the values they produce in the state
+    /// the sub-planner starts in.
     public init(
         name: String,
         cost: Int = 1,
+        dynamicCost: (@Sendable (State) -> Int)? = nil,
         preconditions: State.Conditions,
         effects: State.Effects,
         children: [GOAPTask<Primitive>]
@@ -130,9 +249,31 @@ extension GOAPSubPlanner where Primitive.State: PinnableWorldState {
         self.init(
             name: name,
             cost: cost,
+            dynamicCost: dynamicCost,
             preconditions: preconditions,
             effects: effects,
-            children: children,
+            childrenFor: { _ in children },
+            subGoal: { $0.applying(effects).conditions(pinning: effects) }
+        )
+    }
+
+    /// Creates a sub-planner whose children are generated per state and whose
+    /// sub-plan aims at its own pinned `effects`.
+    public init(
+        name: String,
+        cost: Int = 1,
+        dynamicCost: (@Sendable (State) -> Int)? = nil,
+        preconditions: State.Conditions,
+        effects: State.Effects,
+        childrenFor: @escaping @Sendable (State) -> [GOAPTask<Primitive>]
+    ) {
+        self.init(
+            name: name,
+            cost: cost,
+            dynamicCost: dynamicCost,
+            preconditions: preconditions,
+            effects: effects,
+            childrenFor: childrenFor,
             subGoal: { $0.applying(effects).conditions(pinning: effects) }
         )
     }
