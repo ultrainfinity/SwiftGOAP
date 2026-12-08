@@ -12,7 +12,7 @@
 ///
 /// Use this state type when speed matters and the world's facts are all
 /// boolean. All comparisons and updates run in O(1) on a single 64-bit word.
-public struct BooleanWorldState: WorldState, Sendable {
+public struct BooleanWorldState: PinnableWorldState, Sendable {
     public typealias Conditions = BooleanWorldState
     public typealias Effects = BooleanWorldState
 

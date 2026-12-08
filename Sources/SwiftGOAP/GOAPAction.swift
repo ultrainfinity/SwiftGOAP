@@ -64,12 +64,14 @@ public protocol GOAPCompositeAction: GOAPAction {
     /// Actions available to the sub-plan when expanding from `state`.
     func subActions(in state: State) -> [SubAction]
 
-    /// Goal of the sub-plan when the composite starts in `state`. Defaults to
-    /// the composite's `effects`, pinned to the values they produce in `state`.
+    /// Goal of the sub-plan when the composite starts in `state`. When `State`
+    /// is a `PinnableWorldState` this defaults to the composite's `effects`,
+    /// pinned to the values they produce in `state`; for any other state type
+    /// the conforming type has to supply it.
     func subGoal(from state: State) -> State.Conditions
 }
 
-extension GOAPCompositeAction {
+extension GOAPCompositeAction where State: PinnableWorldState {
     public func subGoal(from state: State) -> State.Conditions {
         state.applying(effects).conditions(pinning: effects)
     }
@@ -88,31 +90,51 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     public let effects: State.Effects
     /// The actions the sub-plan chooses from, whatever state it starts in.
     public let children: [GOAPTask<Primitive>]
-    private let customSubGoal: (@Sendable (State) -> State.Conditions)?
+    private let resolveSubGoal: @Sendable (State) -> State.Conditions
 
-    /// Creates a sub-planner. Pass `subGoal` to compute the sub-plan's goal
-    /// from the starting state; otherwise the goal is the pinned `effects`.
+    /// Creates a sub-planner whose sub-plan aims at `subGoal`, computed from
+    /// the state the sub-planner starts in. Works with any `WorldState`.
     public init(
         name: String,
         cost: Int = 1,
         preconditions: State.Conditions,
         effects: State.Effects,
         children: [GOAPTask<Primitive>],
-        subGoal: (@Sendable (State) -> State.Conditions)? = nil
+        subGoal: @escaping @Sendable (State) -> State.Conditions
     ) {
         self.name = name
         self.cost = cost
         self.preconditions = preconditions
         self.effects = effects
         self.children = children
-        self.customSubGoal = subGoal
+        self.resolveSubGoal = subGoal
     }
 
     public func subActions(in state: State) -> [GOAPTask<Primitive>] { children }
 
     public func subGoal(from state: State) -> State.Conditions {
-        if let customSubGoal { return customSubGoal(state) }
-        return state.applying(effects).conditions(pinning: effects)
+        resolveSubGoal(state)
+    }
+}
+
+extension GOAPSubPlanner where Primitive.State: PinnableWorldState {
+    /// Creates a sub-planner whose sub-plan aims at its own `effects`, pinned
+    /// to the values they produce in the state the sub-planner starts in.
+    public init(
+        name: String,
+        cost: Int = 1,
+        preconditions: State.Conditions,
+        effects: State.Effects,
+        children: [GOAPTask<Primitive>]
+    ) {
+        self.init(
+            name: name,
+            cost: cost,
+            preconditions: preconditions,
+            effects: effects,
+            children: children,
+            subGoal: { $0.applying(effects).conditions(pinning: effects) }
+        )
     }
 }
 

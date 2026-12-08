@@ -8,10 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- Hierarchical planning types: `GOAPCompositeAction` / `GOAPSubPlanner` / `GOAPTask`. A composite is an ordinary action to the level that contains it and a planner over its own children when execution reaches it; the sub-plan's default goal is the composite's `effects` pinned via `WorldState.conditions(pinning:)`, overridable with the `subGoal:` initializer parameter.
+- Hierarchical planning types: `GOAPCompositeAction` / `GOAPSubPlanner` / `GOAPTask`. A composite is an ordinary action to the level that contains it and a planner over its own children when execution reaches it; the sub-plan's default goal is the composite's `effects` pinned via `PinnableWorldState.conditions(pinning:)`; pass `subGoal:` to the initializer to supply a goal of your own.
 - `GOAPPlanner.refine(_:from:)` for lazy expansion of one composite from the state execution actually reached, and `planHierarchically(from:goal:tasks:maxDepth:)` for expanding the whole hierarchy up front. Returns a `Result` of `GOAPHierarchicalPlan` (per-level `steps`, actual `states`, `flattened` executable primitives) or `GOAPHierarchyError` (`.noPlan`, `.refinementFailed(subPlanner:depth:)`, `.inconsistent(after:depth:)`, `.depthExceeded(subPlanner:)`).
-- `WorldState.conditions(pinning:)` — turns effects into absolute goal conditions — with implementations for `BooleanWorldState` (bit-mask intersection) and `RichWorldState` (`set` / `add` / `subtract` effects become `.equals` on the value reached).
-- 25 hierarchical-planning tests (sub-goal pinning, lazy `refine`, nested sub-planners, every `GOAPHierarchyError` case), bringing the suite to 79, plus a DocC article under Sources/SwiftGOAP/SwiftGOAP.docc.
+- `PinnableWorldState`, a refinement of `WorldState` with one requirement, `conditions(pinning:)`, which turns effects into goal conditions. `BooleanWorldState` adopts it by bit-mask intersection. `RichWorldState` pins a `set` effect with `.equals` on the value reached and turns `add` / `subtract` into `.greaterThanOrEqual` / `.lessThanOrEqual`, so a sub-plan that delivers more than the declared change still satisfies the goal. `WorldState` itself is unchanged: existing conformers keep compiling, and can take part in a hierarchy by passing `subGoal:` explicitly.
+- 34 hierarchical-planning tests (sub-goal pinning, lazy `refine`, nested sub-planners, numeric sub-goals, a custom `WorldState` and a custom composite, every `GOAPHierarchyError` case), bringing the suite to 91, plus a DocC article under Sources/SwiftGOAP/SwiftGOAP.docc.
+
+### Changed
+
+- `StateCondition.equals` / `.notEquals` now compare an `.integer` and a `.real` by numeric value, so `.equals(6)` matches a fact holding `6.0`. Values of the same case, and non-numeric values, compare exactly as before.
 
 ## [0.1.0] — 2026-05-14
 

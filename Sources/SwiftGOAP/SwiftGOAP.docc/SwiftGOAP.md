@@ -60,6 +60,7 @@ The returned ``GOAPPlan`` carries the action sequence, total cost, and the traje
 - ``GOAPTask``
 - ``GOAPHierarchicalPlan``
 - ``GOAPHierarchyError``
+- ``PinnableWorldState``
 - <doc:HierarchicalPlanning>
 
 ### Supporting

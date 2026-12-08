@@ -104,7 +104,7 @@ let plan = planner.plan(from: start, goal: goal, actions: [drinkPotion])
 // plan?.totalCost == 3
 ```
 
-`StateValue` conforms to the literal protocols, so you can write `["health": 20]` instead of `["health": .integer(20)]`. Conditions support `equals`, `notEquals`, `greaterThan`, `greaterThanOrEqual`, `lessThan`, `lessThanOrEqual`. Effects support `set`, `add`, `subtract`.
+`StateValue` conforms to the literal protocols, so you can write `["health": 20]` instead of `["health": .integer(20)]`. Conditions support `equals`, `notEquals`, `greaterThan`, `greaterThanOrEqual`, `lessThan`, `lessThanOrEqual`; `equals` and `notEquals` compare numbers by value, so an integer `6` matches a real `6.0`. Effects support `set`, `add`, `subtract`.
 
 > **Note**: `.add` / `.subtract` require an existing numeric value (`.integer` or `.real`). Applying them to a `.bool` / `.text` fact, or to a missing key, traps with a precondition failure — catch this in development, not in production. Use `.set(.integer(0))` first to initialise a counter.
 
@@ -184,7 +184,7 @@ When the world drifts (a door closes, ammo is taken), drop the plan and re-plan 
 
 A flat action set forces every step onto one level: "engage the enemy" is either a single opaque action or a dozen primitives all competing for the planner's attention. A composite action is both at once — an ordinary action to the level that contains it, sequenced by its `preconditions`, `effects`, and `cost`, and a planner of its own when execution reaches it. `GOAPSubPlanner` is the ready-made value type: its `children` are `GOAPTask`s, each either a primitive action or another sub-planner, so hierarchies nest to any depth. Custom composites only need to conform to `GOAPCompositeAction`.
 
-A sub-plan needs a goal, and the default falls out of the action itself: the composite's `effects`, pinned to the values they actually produce — `conditions(pinning:)` turns the declaration "the enemy ends up dead" into an absolute target the children must deliver, whatever route they take. The declared effects are a promise, not a recipe. Pass `subGoal:` to compute a different goal from the starting state.
+A sub-plan needs a goal, and the default falls out of the action itself: the composite's `effects`, pinned to the values they actually produce — `conditions(pinning:)` turns the declaration "the enemy ends up dead" into a target the children must deliver, whatever route they take. A relative effect becomes a bound rather than an exact value: "add 30 to health" asks for at least 30 more, so children that overshoot still satisfy it. The declared effects are a promise, not a recipe. Pass `subGoal:` to compute a different goal from the starting state — required for a custom `WorldState` that doesn't adopt `PinnableWorldState`.
 
 ```swift
 typealias Prim = BasicAction<BooleanWorldState>

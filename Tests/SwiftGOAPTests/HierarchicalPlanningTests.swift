@@ -98,13 +98,34 @@ final class HierarchicalPlanningTests: XCTestCase {
         XCTAssertEqual(before.applying(effects).conditions(pinning: effects), ["door": .equals("open")])
     }
 
-    func testRichPinningAddBecomesAbsoluteValue() {
+    func testRichPinningAddBecomesLowerBound() {
         // Ammo 5 with an "add 2" effect: the state after has 7, so the pinned
-        // condition is "ammo equals 7", not "ammo increased by 2".
+        // condition is "ammo is at least 7" — more than declared still counts.
         let start = RichWorldState(["ammo": 5])
         let effects: [String: StateEffect] = ["ammo": .add(2)]
         let pinned = start.applying(effects).conditions(pinning: effects)
-        XCTAssertEqual(pinned, ["ammo": .equals(7)])
+        XCTAssertEqual(pinned, ["ammo": .greaterThanOrEqual(7)])
+    }
+
+    func testRichPinningSubtractBecomesUpperBound() {
+        let start = RichWorldState(["weight": 10])
+        let effects: [String: StateEffect] = ["weight": .subtract(4)]
+        let pinned = start.applying(effects).conditions(pinning: effects)
+        XCTAssertEqual(pinned, ["weight": .lessThanOrEqual(6)])
+    }
+
+    func testRichPinningNegativeDeltaFollowsDirectionOfChange() {
+        let start = RichWorldState(["heat": 10])
+        let cooling: [String: StateEffect] = ["heat": .add(-3)]
+        XCTAssertEqual(
+            start.applying(cooling).conditions(pinning: cooling),
+            ["heat": .lessThanOrEqual(7)]
+        )
+        let warming: [String: StateEffect] = ["heat": .subtract(-3)]
+        XCTAssertEqual(
+            start.applying(warming).conditions(pinning: warming),
+            ["heat": .greaterThanOrEqual(13)]
+        )
     }
 
     // MARK: - Sub-planner goals
@@ -270,6 +291,140 @@ final class HierarchicalPlanningTests: XCTestCase {
         for _ in 0..<20 {
             XCTAssertEqual(try solve(agentTasks()).get().flattened.actions.map(\.name), expected)
         }
+    }
+
+    // MARK: - Default sub-goal with numeric facts
+
+    private typealias RichPrim = BasicAction<RichWorldState>
+    private let richPlanner = GOAPPlanner<RichWorldState>()
+
+    func testRefineAcceptsOvershootingARelativeEffect() {
+        // "heal" promises +30; bandages come in steps of 20. Two of them give
+        // +40, which delivers the promise even though it never equals +30.
+        let heal = GOAPSubPlanner<RichPrim>(
+            name: "heal",
+            preconditions: [:],
+            effects: ["health": .add(30)],
+            children: [.primitive(RichPrim(name: "bandage", preconditions: [:], effects: ["health": .add(20)]))]
+        )
+        let plan = richPlanner.refine(heal, from: RichWorldState(["health": 10]))
+        XCTAssertEqual(plan?.actions.map(\.name), ["bandage", "bandage"])
+        XCTAssertEqual(plan?.states.last, RichWorldState(["health": 50]))
+    }
+
+    func testRefineTreatsSubtractAsAnUpperBound() {
+        // "lighten" promises -5; each drop sheds 3, so two drops overshoot to -6.
+        let lighten = GOAPSubPlanner<RichPrim>(
+            name: "lighten",
+            preconditions: [:],
+            effects: ["load": .subtract(5)],
+            children: [.primitive(RichPrim(name: "drop", preconditions: [:], effects: ["load": .subtract(3)]))]
+        )
+        let plan = richPlanner.refine(lighten, from: RichWorldState(["load": 20]))
+        XCTAssertEqual(plan?.states.last, RichWorldState(["load": 14]))
+    }
+
+    func testRefineMatchesSetGoalAcrossIntegerAndReal() {
+        // The composite declares a real 6.0; the child counts an integer up to 6.
+        let fill = GOAPSubPlanner<RichPrim>(
+            name: "fill",
+            preconditions: [:],
+            effects: ["fuel": .set(6.0)],
+            children: [.primitive(RichPrim(name: "pump", preconditions: [:], effects: ["fuel": .add(1)]))]
+        )
+        let plan = richPlanner.refine(fill, from: RichWorldState(["fuel": 5]))
+        XCTAssertEqual(plan?.actions.map(\.name), ["pump"])
+    }
+
+    func testRefineToleratesFloatingPointDriftOnRelativeEffect() {
+        // 0.1 three times is 0.30000000000000004, not 0.3.
+        let fill = GOAPSubPlanner<RichPrim>(
+            name: "fill",
+            preconditions: [:],
+            effects: ["level": .add(0.3)],
+            children: [.primitive(RichPrim(name: "drip", preconditions: [:], effects: ["level": .add(0.1)]))]
+        )
+        let plan = richPlanner.refine(fill, from: RichWorldState(["level": 0.0]))
+        XCTAssertEqual(plan?.count, 3)
+    }
+
+    func testRichHierarchyPlansEndToEnd() throws {
+        let buyAxe = RichPrim(
+            name: "buyAxe",
+            cost: 2,
+            preconditions: ["hasAxe": .equals(false)],
+            effects: ["hasAxe": .set(true)]
+        )
+        let chop = RichPrim(name: "chop", preconditions: ["hasAxe": .equals(true)], effects: ["wood": .add(1)])
+        let gather = GOAPSubPlanner<RichPrim>(
+            name: "gather",
+            cost: 4,
+            preconditions: [:],
+            effects: ["wood": .add(3)],
+            children: [.primitive(buyAxe), .primitive(chop)]
+        )
+        let build = RichPrim(
+            name: "build",
+            preconditions: ["wood": .greaterThanOrEqual(3)],
+            effects: ["wood": .subtract(3), "hut": .set(true)]
+        )
+        let start = RichWorldState(["hasAxe": false, "wood": 0, "hut": false])
+        let plan = try richPlanner.planHierarchically(
+            from: start,
+            goal: ["hut": .equals(true)],
+            tasks: [.subPlanner(gather), .primitive(build)]
+        ).get()
+        XCTAssertEqual(plan.flattened.actions.map(\.name), ["buyAxe", "chop", "chop", "chop", "build"])
+        XCTAssertEqual(plan.states.last, RichWorldState(["hasAxe": true, "wood": 0, "hut": true]))
+    }
+
+    // MARK: - States and composites outside the built-in types
+
+    /// A `WorldState` with only the three planning requirements — it does not
+    /// adopt `PinnableWorldState`.
+    private struct Counter: WorldState {
+        var value: Int
+        func satisfies(_ minimum: Int) -> Bool { value >= minimum }
+        func applying(_ delta: Int) -> Counter { Counter(value: value + delta) }
+        func heuristicDistance(to minimum: Int) -> Int { value >= minimum ? 0 : 1 }
+    }
+
+    func testPlainWorldStateWorksWithExplicitSubGoal() throws {
+        typealias Step = BasicAction<Counter>
+        let climb = GOAPSubPlanner<Step>(
+            name: "climb",
+            preconditions: 0,
+            effects: 5,
+            children: [.primitive(Step(name: "step", preconditions: 0, effects: 2))],
+            subGoal: { $0.value + 5 }
+        )
+        let plan = try GOAPPlanner<Counter>().planHierarchically(
+            from: Counter(value: 0),
+            goal: 5,
+            tasks: [.subPlanner(climb)]
+        ).get()
+        XCTAssertEqual(plan.flattened.actions.map(\.name), ["step", "step", "step"])
+        XCTAssertEqual(plan.states.last, Counter(value: 6))
+    }
+
+    /// A hand-written composite that relies on the protocol's default
+    /// `subGoal(from:)`.
+    private struct Engage: GOAPCompositeAction {
+        let name = "engage"
+        let cost = 3
+        let preconditions = BooleanWorldState()
+        let effects = BooleanWorldState.facts([(2, true)])
+        let children: [Prim]
+        func subActions(in state: BooleanWorldState) -> [Prim] { children }
+    }
+
+    func testCustomCompositeGetsPinnedEffectsAsDefaultSubGoal() {
+        let composite = Engage(children: [pickup, load, shoot])
+        XCTAssertEqual(composite.subGoal(from: allClear), fact([(2, true)]))
+        XCTAssertEqual(
+            planner.refine(composite, from: allClear)?.actions.map(\.name),
+            ["pickupGun", "loadGun", "shootEnemy"]
+        )
     }
 
     // MARK: - Errors

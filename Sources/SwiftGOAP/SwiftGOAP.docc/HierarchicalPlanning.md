@@ -8,7 +8,9 @@ A flat action set forces every step onto one level — "engage the enemy" is eit
 
 ## Composite actions and sub-goals
 
-Every sub-plan aims at `subGoal(from:)`. The default goal is the composite's `effects`, pinned to the values they actually produce in the starting state: `conditions(pinning:)` applied to `state.applying(effects)` turns a relative effect such as "add 3 to ammo" into the absolute target "ammo equals the value reached". The declared `effects` are a promise, not a recipe — the sub-plan may reach the goal by any route, and the state it ends in replaces the state the declaration predicted. Pass `subGoal:` to compute a goal of your own from the starting state.
+Every sub-plan aims at `subGoal(from:)`. The default goal is the composite's `effects`, pinned to the values they actually produce in the starting state: `conditions(pinning:)` applied to `state.applying(effects)` pins an absolute effect to the value it sets and turns a relative one into a bound in the direction of the change — "add 3 to ammo" becomes "ammo is at least the value reached", so children that deliver more than was declared still satisfy it. The declared `effects` are a promise, not a recipe — the sub-plan may reach the goal by any route, and the state it ends in replaces the state the declaration predicted. Pass `subGoal:` to compute a goal of your own from the starting state.
+
+The default goal needs a state that adopts ``PinnableWorldState``, as ``BooleanWorldState`` and ``RichWorldState`` do. A custom ``WorldState`` works in a hierarchy without it: give each `GOAPSubPlanner` an explicit `subGoal:`.
 
 ## Expanding as you go
 
