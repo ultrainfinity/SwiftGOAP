@@ -139,7 +139,7 @@ let result = planner.planHierarchically(
 
 The level that contains a sub-planner chooses its route by the sub-planner's cost, while `flattened.totalCost` reports what the primitives cost. A sub-planner declared cheaper than its sub-plan can therefore win over a genuinely cheaper alternative. Two tools keep the two numbers close:
 
-- `dynamicCost:` computes the cost from the state the sub-planner would start in — cheap with a gun already in hand, expensive without one.
+- `dynamicCost:` computes the cost from the state the sub-planner would start in — cheap with a gun already in hand, expensive without one. Pass `minimumCost:` with it to state the least it returns; the planner checks every step against that bound.
 - `withExpandedCost(using:)` returns a copy whose cost in a state is the cost of the primitives it expands into from there. It runs a search for every state in which the level considers the sub-planner, so use it for small sub-hierarchies or for the composites whose declared cost can't be trusted.
 
 ```swift

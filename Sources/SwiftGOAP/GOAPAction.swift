@@ -6,7 +6,9 @@
 /// the standard "unsatisfied facts" heuristic admissible in the simplest case.
 ///
 /// For dynamic cost — vary by distance, urgency, world conditions — override
-/// `cost(in:)`. The default implementation returns the static `cost`.
+/// `cost(in:)`. The default implementation returns the static `cost`. An
+/// action with a dynamic cost should also declare `minimumCost`, the least
+/// that cost can be.
 public protocol GOAPAction: Sendable {
     associatedtype State: WorldState
 
@@ -19,10 +21,25 @@ public protocol GOAPAction: Sendable {
     /// Override to make cost depend on the state (e.g. "travel to X" should
     /// cost more when X is far).
     func cost(in state: State) -> Int
+
+    /// A lower bound on `cost(in:)`: the action never costs less than this,
+    /// whatever the state. Defaults to 0, which promises nothing.
+    ///
+    /// Declare it when you override `cost(in:)`. The planner checks every step
+    /// it takes against the bound and stops with a precondition failure when
+    /// `cost(in:)` returns less — a cost that dips below what was promised is
+    /// almost always a bug in the cost function, and one that quietly sends
+    /// the search down the wrong route. The planner also uses the bound to
+    /// skip goals that cannot win under `.maxUtility`.
+    ///
+    /// A bound of 1 or more on every action is what keeps the "unsatisfied
+    /// facts" heuristic from overestimating in the simplest case.
+    var minimumCost: Int { get }
 }
 
 extension GOAPAction {
     public func cost(in state: State) -> Int { cost }
+    public var minimumCost: Int { 0 }
 }
 
 /// A concrete `GOAPAction` value type. Use this when you don't need to attach
@@ -33,6 +50,9 @@ public struct BasicAction<State: WorldState>: GOAPAction, Sendable {
     public let cost: Int
     public let preconditions: State.Conditions
     public let effects: State.Effects
+
+    /// A basic action costs the same in every state, so the bound is exact.
+    public var minimumCost: Int { cost }
 
     public init(
         name: String,
@@ -95,6 +115,9 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     public let cost: Int
     public let preconditions: State.Conditions
     public let effects: State.Effects
+    /// The least `cost(in:)` returns: `cost` itself when no `dynamicCost` was
+    /// given, otherwise the bound passed to the initializer (0 by default).
+    public let minimumCost: Int
     private let resolveCost: (@Sendable (State) -> Int)?
     private let resolveChildren: @Sendable (State) -> [GOAPTask<Primitive>]
     private let resolveSubGoal: @Sendable (State) -> State.Conditions
@@ -108,6 +131,9 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     ///     the sub-planner would start in. The containing level picks its
     ///     route by this number, so the closer it is to what the sub-plan
     ///     really costs, the better the route.
+    ///   - minimumCost: The least `dynamicCost` returns in any state. Leave
+    ///     it out to get `cost` when there is no `dynamicCost`, and 0 — no
+    ///     promise — when there is one.
     ///   - preconditions: What must hold for the containing level to use the
     ///     sub-planner.
     ///   - effects: What the sub-planner promises to the containing level.
@@ -119,6 +145,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
         name: String,
         cost: Int = 1,
         dynamicCost: (@Sendable (State) -> Int)? = nil,
+        minimumCost: Int? = nil,
         preconditions: State.Conditions,
         effects: State.Effects,
         childrenFor: @escaping @Sendable (State) -> [GOAPTask<Primitive>],
@@ -126,6 +153,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     ) {
         self.name = name
         self.cost = cost
+        self.minimumCost = minimumCost ?? (dynamicCost == nil ? cost : 0)
         self.resolveCost = dynamicCost
         self.preconditions = preconditions
         self.effects = effects
@@ -139,6 +167,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
         name: String,
         cost: Int = 1,
         dynamicCost: (@Sendable (State) -> Int)? = nil,
+        minimumCost: Int? = nil,
         preconditions: State.Conditions,
         effects: State.Effects,
         children: [GOAPTask<Primitive>],
@@ -148,6 +177,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
             name: name,
             cost: cost,
             dynamicCost: dynamicCost,
+            minimumCost: minimumCost,
             preconditions: preconditions,
             effects: effects,
             childrenFor: { _ in children },
@@ -156,13 +186,14 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     }
 
     /// Wraps a composite whose sub-actions are already tasks, keeping its
-    /// name, costs, conditions, sub-actions and sub-goal.
+    /// name, costs, cost bound, conditions, sub-actions and sub-goal.
     public init<Composite: GOAPCompositeAction>(_ composite: Composite)
     where Composite.SubAction == GOAPTask<Primitive> {
         self.init(
             name: composite.name,
             cost: composite.cost,
             dynamicCost: { composite.cost(in: $0) },
+            minimumCost: composite.minimumCost,
             preconditions: composite.preconditions,
             effects: composite.effects,
             childrenFor: { composite.subActions(in: $0) },
@@ -171,13 +202,14 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     }
 
     /// Wraps a composite whose sub-actions are all primitives, keeping its
-    /// name, costs, conditions, sub-actions and sub-goal.
+    /// name, costs, cost bound, conditions, sub-actions and sub-goal.
     public init<Composite: GOAPCompositeAction>(_ composite: Composite)
     where Composite.SubAction == Primitive {
         self.init(
             name: composite.name,
             cost: composite.cost,
             dynamicCost: { composite.cost(in: $0) },
+            minimumCost: composite.minimumCost,
             preconditions: composite.preconditions,
             effects: composite.effects,
             childrenFor: { composite.subActions(in: $0).map { .primitive($0) } },
@@ -226,6 +258,8 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
                 }
                 return base.cost(in: state)
             },
+            // A sub-plan can be empty where the sub-goal already holds.
+            minimumCost: 0,
             preconditions: preconditions,
             effects: effects,
             childrenFor: resolveChildren,
@@ -242,6 +276,7 @@ extension GOAPSubPlanner where Primitive.State: PinnableWorldState {
         name: String,
         cost: Int = 1,
         dynamicCost: (@Sendable (State) -> Int)? = nil,
+        minimumCost: Int? = nil,
         preconditions: State.Conditions,
         effects: State.Effects,
         children: [GOAPTask<Primitive>]
@@ -250,6 +285,7 @@ extension GOAPSubPlanner where Primitive.State: PinnableWorldState {
             name: name,
             cost: cost,
             dynamicCost: dynamicCost,
+            minimumCost: minimumCost,
             preconditions: preconditions,
             effects: effects,
             childrenFor: { _ in children },
@@ -263,6 +299,7 @@ extension GOAPSubPlanner where Primitive.State: PinnableWorldState {
         name: String,
         cost: Int = 1,
         dynamicCost: (@Sendable (State) -> Int)? = nil,
+        minimumCost: Int? = nil,
         preconditions: State.Conditions,
         effects: State.Effects,
         childrenFor: @escaping @Sendable (State) -> [GOAPTask<Primitive>]
@@ -271,6 +308,7 @@ extension GOAPSubPlanner where Primitive.State: PinnableWorldState {
             name: name,
             cost: cost,
             dynamicCost: dynamicCost,
+            minimumCost: minimumCost,
             preconditions: preconditions,
             effects: effects,
             childrenFor: childrenFor,
@@ -320,6 +358,13 @@ public enum GOAPTask<Primitive: GOAPAction>: GOAPAction, Sendable {
         switch self {
         case .primitive(let action):  return action.cost(in: state)
         case .subPlanner(let planner): return planner.cost(in: state)
+        }
+    }
+
+    public var minimumCost: Int {
+        switch self {
+        case .primitive(let action):  return action.minimumCost
+        case .subPlanner(let planner): return planner.minimumCost
         }
     }
 }

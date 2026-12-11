@@ -201,7 +201,11 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 }
                 guard applies else { continue }
                 let stepCost = action.cost(in: current)
-                precondition(stepCost >= 0, "action '\(action.name)' has negative cost")
+                // Two integer compares on the way through; the message is
+                // only built when a cost is actually out of bounds.
+                if stepCost < 0 || stepCost < action.minimumCost {
+                    preconditionFailure(Self.costViolation(of: action, cost: stepCost) ?? "")
+                }
 
                 let next = current.applying(action.effects)
                 let tentativeG = currentG + stepCost
@@ -253,10 +257,12 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// - `.priority` (default): try goals in descending `priority` and return
     ///   the first that has a plan. Cheap — at most one plan is computed per
     ///   goal until the first success.
-    /// - `.maxUtility`: compute plans for every goal and return the one
-    ///   maximising `priority - plan.totalCost`. More expensive (`O(goals)`
-    ///   plans), but lets a cheap low-priority goal win over an expensive
-    ///   high-priority one.
+    /// - `.maxUtility`: return the goal maximising `priority - plan.totalCost`.
+    ///   More expensive (up to one plan per goal), but lets a cheap
+    ///   low-priority goal win over an expensive high-priority one. A goal
+    ///   whose priority, less the smallest `minimumCost` among `actions`,
+    ///   cannot beat the best score so far is skipped without a search; the
+    ///   result is the same as planning for every goal.
     public func plan<Action: GOAPAction>(
         from start: State,
         goals: [GOAPGoal<State>],
@@ -274,9 +280,19 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             return nil
 
         case .maxUtility:
+            // A plan for a goal that doesn't hold yet takes at least one
+            // action, so it costs at least what the cheapest action must.
+            let leastStep = Swift.max(0, actions.map(\.minimumCost).min() ?? 0)
             var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>)? = nil
             var bestScore: Int = .min
             for goal in goals {
+                // The best this goal can score. A goal that can't beat the
+                // leader is not worth a search: only a strictly better score
+                // replaces the leader, so skipping it changes nothing.
+                if best != nil {
+                    let leastCost = leastStep > 0 && !start.satisfies(goal.conditions) ? leastStep : 0
+                    if goal.priority - leastCost <= bestScore { continue }
+                }
                 guard let plan = plan(from: start, goal: goal.conditions, actions: actions) else {
                     continue
                 }
@@ -573,6 +589,23 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         return .success(GOAPHierarchicalPlan(steps: steps, states: states))
     }
 
+    /// What is wrong with `cost` as the cost of `action` in some state, or
+    /// `nil` when it is acceptable: not negative, and not below the action's
+    /// declared `minimumCost`.
+    static func costViolation<Action: GOAPAction>(
+        of action: Action,
+        cost: Int
+    ) -> String? where Action.State == State {
+        if cost < 0 {
+            return "action '\(action.name)' has negative cost \(cost)"
+        }
+        let minimum = action.minimumCost
+        if cost < minimum {
+            return "action '\(action.name)' costs \(cost), below its minimumCost of \(minimum)"
+        }
+        return nil
+    }
+
     private func reconstruct<Action: GOAPAction>(
         target: State,
         cameFrom: [State: (predecessor: State, action: Action)]
@@ -601,6 +634,7 @@ private struct GOAPIndexedTask<Primitive: GOAPAction>: GOAPAction {
     var cost: Int { task.cost }
     var preconditions: State.Conditions { task.preconditions }
     var effects: State.Effects { task.effects }
+    var minimumCost: Int { task.minimumCost }
 
     func cost(in state: State) -> Int { task.cost(in: state) }
 }
