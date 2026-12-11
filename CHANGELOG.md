@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `StateCondition.equals` / `.notEquals` now compare an `.integer` and a `.real` by numeric value, so `.equals(6)` matches a fact holding `6.0`. Values of the same case, and non-numeric values, compare exactly as before.
 
+### Fixed
+
+- Two documentation examples that did not compile: the README's `CombatAction` now declares `typealias State = BooleanWorldState`, which the compiler cannot infer from the property types, and the fact-enum example in `BooleanWorldState`'s doc comment spells out `Fact.enemyDead` / `Fact.hasGun`, since the generic overloads give `.enemyDead` no type to resolve against.
+
 ## [0.1.0] — 2026-05-14
 
 First public release. The first open-source GOAP (Goal-Oriented Action Planning) library for Swift.

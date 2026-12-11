@@ -96,8 +96,8 @@ public struct BooleanWorldState: PinnableWorldState, Sendable {
 /// ```swift
 /// enum Fact: Int { case hasGun, gunLoaded, enemyDead }
 /// var s = BooleanWorldState.facts([(Fact.hasGun, true), (.gunLoaded, false)])
-/// s.set(.enemyDead, to: false)
-/// s.get(.hasGun)        // → Optional(true)
+/// s.set(Fact.enemyDead, to: false)
+/// s.get(Fact.hasGun)    // → Optional(true)
 /// ```
 extension BooleanWorldState {
     public static func facts<F: RawRepresentable>(_ pairs: [(F, Bool)]) -> BooleanWorldState

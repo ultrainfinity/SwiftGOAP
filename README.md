@@ -148,6 +148,8 @@ let result = planner.plan(
 
 ```swift
 struct CombatAction: GOAPAction {
+    typealias State = BooleanWorldState
+
     let name: String
     let cost: Int
     let preconditions: BooleanWorldState
