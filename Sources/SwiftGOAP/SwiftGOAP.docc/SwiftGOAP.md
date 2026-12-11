@@ -53,6 +53,20 @@ The returned ``GOAPPlan`` carries the action sequence, total cost, and the traje
 - ``GOAPPlanner``
 - ``GoalSelectionStrategy``
 
+### Running plans
+
+- <doc:RunningAnAgent>
+- ``GOAPAgent``
+- ``GOAPAgentUpdate``
+- ``GOAPActionEnd``
+- ``GOAPActionEndReason``
+- ``GOAPAgentStatus``
+- ``GOAPSearchTrigger``
+- ``GOAPAgentPolicy``
+- ``GOAPAgentDiagnostics``
+- ``GOAPGoalFailure``
+- ``GOAPActionBan``
+
 ### Diagnostics
 
 - ``GOAPSearchReport``
