@@ -42,6 +42,90 @@ public struct GOAPPlan<Action: GOAPAction>: Sendable {
     }
 }
 
+// MARK: - Following a plan
+
+extension GOAPPlan {
+    /// Where to pick this plan up when the world is in `state`: the index of
+    /// the first action that is still needed to reach `goal`.
+    ///
+    /// The rest of the plan from that index, carried out from `state`, has
+    /// every precondition met and ends in a state that satisfies `goal`. Of
+    /// all the places that is true for, this is the latest, so nothing the
+    /// world has already delivered is done again. The result is
+    ///
+    /// - an index into `actions` while there is work left;
+    /// - `count` when `state` already satisfies `goal`;
+    /// - `nil` when no remainder of the plan leads from `state` to `goal` —
+    ///   the plan no longer fits the world and it is time to plan again.
+    ///
+    /// Call it with the state as observed, not with the state the plan
+    /// predicted: an action counts as done when the world shows it, whoever
+    /// did the work. That makes the index move forward as actions complete,
+    /// jump ahead when the world gets there by itself, and fall back when
+    /// progress is undone. Relative effects are handled too: a plan of three
+    /// `drink` actions resumes at the second once one drink's worth is there.
+    ///
+    /// Only `satisfies` and `applying` are used, so this works with any
+    /// `WorldState`. No search runs; the cost is at most `count² / 2` of those
+    /// calls. `state` has to hold every fact the remaining effects touch —
+    /// the same contract as planning from it.
+    public func resumeIndex(from state: Action.State, goal: Action.State.Conditions) -> Int? {
+        var index = actions.count
+        while index >= 0 {
+            if remainder(from: index, reaches: goal, startingIn: state) { return index }
+            index -= 1
+        }
+        return nil
+    }
+
+    /// Convenience overload that takes a `GOAPGoal`.
+    public func resumeIndex(from state: Action.State, goal: GOAPGoal<Action.State>) -> Int? {
+        resumeIndex(from: state, goal: goal.conditions)
+    }
+
+    /// The actions from `index` on as a plan of their own, with the states
+    /// they lead through when started in `state`. `nil` when one of them finds
+    /// its preconditions unmet on the way.
+    ///
+    /// The plan's own `states` describe the world as it was predicted when the
+    /// plan was made. Replaying from the state actually observed gives the
+    /// trajectory, and through `totalCost` the cost, of what is really left.
+    /// Whether the replayed plan still reaches a goal is a separate question:
+    /// ask `resumeIndex(from:goal:)`.
+    ///
+    /// `index` may be anything from 0 to `count`; at `count` the result is an
+    /// empty plan that starts and ends in `state`.
+    public func replayed(from state: Action.State, startingAt index: Int = 0) -> GOAPPlan<Action>? {
+        precondition(
+            index >= 0 && index <= actions.count,
+            "GOAPPlan.replayed: index \(index) is outside 0...\(actions.count)"
+        )
+        var trajectory: [Action.State] = [state]
+        var current = state
+        for action in actions[index...] {
+            guard current.satisfies(action.preconditions) else { return nil }
+            current = current.applying(action.effects)
+            trajectory.append(current)
+        }
+        return GOAPPlan(actions: Array(actions[index...]), states: trajectory)
+    }
+
+    /// Whether the actions from `index` on, carried out from `state`, have
+    /// their preconditions met and end in a state satisfying `goal`.
+    private func remainder(
+        from index: Int,
+        reaches goal: Action.State.Conditions,
+        startingIn state: Action.State
+    ) -> Bool {
+        var current = state
+        for action in actions[index...] {
+            guard current.satisfies(action.preconditions) else { return false }
+            current = current.applying(action.effects)
+        }
+        return current.satisfies(goal)
+    }
+}
+
 /// A plan whose steps may be sub-plans, returned by
 /// `GOAPPlanner.planHierarchically`.
 ///

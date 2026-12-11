@@ -13,4 +13,9 @@ public struct GOAPGoal<State: WorldState>: Sendable {
         self.conditions = conditions
         self.priority = priority
     }
+
+    /// Whether `state` already meets the goal's conditions.
+    public func isSatisfied(by state: State) -> Bool {
+        state.satisfies(conditions)
+    }
 }
