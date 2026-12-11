@@ -24,7 +24,7 @@ That means you can change the world, add new actions, or shift the agent's goals
 - **`GOAPPlan` value type** carrying the action sequence, total cost, and the full trajectory of intermediate states.
 - **Type-safe facts.** `BooleanWorldState` accepts any `RawRepresentable` whose `RawValue` is `Int`, so you can use enums instead of magic indices.
 - **Multi-goal support** with `.priority` (first-achievable) or `.maxUtility` (best `priority - cost`) selection strategies.
-- **Dynamic action cost.** Override `cost(in: State)` to let action weight depend on the world ("travel to X" varies by distance).
+- **Dynamic action cost.** Override `cost(in: State)` to let action weight depend on the world ("travel to X" varies by distance), and declare `minimumCost` so the planner can hold the cost function to its lower bound.
 - **Dynamic action sets.** Pass `actionsFor: (State) -> [Action]` instead of a static array — generate parameterised actions ("go to room R") at planning time.
 
 ## Installation
@@ -161,6 +161,33 @@ struct CombatAction: GOAPAction {
 ```
 
 The planner returns `GOAPPlan<CombatAction>`, so you keep all that data through to execution.
+
+## Dynamic cost
+
+Override `cost(in:)` when what an action costs depends on the world, and declare `minimumCost` — the least it can ever cost:
+
+```swift
+enum Door: Int { case hasKey, doorOpen }
+
+struct OpenDoor: GOAPAction {
+    typealias State = BooleanWorldState
+
+    let name = "openDoor"
+    let cost = 1
+    let minimumCost = 1
+    let preconditions = BooleanWorldState.facts([(Door.doorOpen, false)])
+    let effects = BooleanWorldState.facts([(Door.doorOpen, true)])
+
+    // Picking the lock takes longer than turning a key.
+    func cost(in state: BooleanWorldState) -> Int {
+        state.get(Door.hasKey) == true ? 1 : 4
+    }
+}
+```
+
+The planner holds the action to its bound: a step that costs less than its `minimumCost`, or less than zero, stops the search with a precondition failure that names the action — a cost function that dips below what it promised is almost always a bug, and one that would otherwise quietly steer the plan. The bound defaults to 0, which promises nothing; `BasicAction` reports its fixed `cost`.
+
+The bound also saves work. Under `.maxUtility`, a goal whose priority, less the smallest `minimumCost` among the actions, cannot beat the best score so far is skipped without a search. The goal chosen is the same as if every goal had been planned.
 
 ## Executing a plan
 

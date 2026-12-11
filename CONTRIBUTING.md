@@ -16,7 +16,7 @@ swift test
 ## Running tests
 
 ```bash
-swift test                                              # all 145 tests
+swift test                                              # all 164 tests
 swift test --filter PropertyBasedTests                  # 300 random problems
 swift test --filter PerformanceTests                    # XCTMeasure baselines (macOS only)
 swift build -Xswiftc -strict-concurrency=complete       # Swift 6 concurrency check
