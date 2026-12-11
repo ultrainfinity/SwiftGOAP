@@ -29,7 +29,10 @@ final class SendableConformanceTests: XCTestCase {
         requireSendable(GOAPHierarchyError.self)
         requireSendable(PriorityQueue<Int>.self)
         requireSendable(GOAPHierarchyRecovery.self)
-        requireSendable(GOAPHierarchyError.self)
+        requireSendable(GOAPSearchFailure.self)
+        requireSendable(GOAPSearchStatistics.self)
+        requireSendable(GOAPSearchReport<BasicAction<BooleanWorldState>>.self)
+        requireSendable(GOAPSearchReport<BasicAction<RichWorldState>>.self)
     }
 
     private func requireSendable<T: Sendable>(_: T.Type) {}

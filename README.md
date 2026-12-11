@@ -20,6 +20,7 @@ That means you can change the world, add new actions, or shift the agent's goals
   - `RichWorldState` — `[String: StateValue]` with bool / int / double / string values, supporting numeric conditions (`>=`, `<`, etc.) and effects (`add`, `subtract`).
 - **A\* planner** with closed-set optimisation, optimal-cost search, and a configurable expansion cap.
 - **Hierarchical planning.** Composite actions (`GOAPSubPlanner`) that are an action and a planner at once — a single step at the top level, a sub-plan of `GOAPTask` children beneath, with the sub-goal defaulting to the composite's own `effects`. Expand lazily with `refine` as execution reaches each composite, or the whole tree up front with `planHierarchically`.
+- **Search diagnostics.** `search` returns the plan together with everything the search found out: whether a missing plan means the goal is unreachable or the node limit was hit, how much work it took, how near the goal the actions get, and which actions never became applicable.
 - **`GOAPPlan` value type** carrying the action sequence, total cost, and the full trajectory of intermediate states.
 - **Type-safe facts.** `BooleanWorldState` accepts any `RawRepresentable` whose `RawValue` is `Int`, so you can use enums instead of magic indices.
 - **Multi-goal support** with `.priority` (first-achievable) or `.maxUtility` (best `priority - cost`) selection strategies.
@@ -182,6 +183,31 @@ You can also use `plan.states` directly — it contains the start state, every i
 
 When the world drifts (a door closes, ammo is taken), drop the plan and re-plan from the new state. Re-planning is cheap.
 
+## When there is no plan
+
+`plan` returns `nil` whether the goal is out of reach or the search simply ran out of nodes. `search` takes the same arguments and returns a `GOAPSearchReport`, which tells the two apart and shows what the search saw on the way:
+
+```swift
+let report = planner.search(from: start, goal: goal, actions: actions)
+
+switch report.result {
+case .success(let plan):
+    run(plan)
+case .failure(.nodeLimitReached):
+    // Cut short at `maxNodes`: a plan may still exist, so a higher limit can help.
+    print(report.statistics)    // e.g. "10000 expanded, 31846 generated, 9120 states reached, …"
+case .failure(.unreachable):
+    // Every reachable state was tried. `closest` is as far as the actions get…
+    print(report.closest.actions.map(\.name), report.remainingDistance)
+    // …and these never became applicable — the usual sign of a precondition nothing establishes.
+    print(report.inapplicableActions)
+}
+```
+
+`closest` is a plan to the reached state nearest the goal, and `remainingDistance` is how much of the goal is still unmet there — for the built-in states, the number of unsatisfied facts. `inapplicableActions` lists, by name, the actions that were offered and never applied in any expanded state. `statistics` counts expanded and generated states, distinct states reached, reopened states and the peak frontier. `print(report)` puts all of it on one line for a log.
+
+`search` finds the same plan as `plan`; `plan` skips the per-action bookkeeping, so keep it for the hot path and reach for `search` while building a domain or when a `nil` needs explaining.
+
 ## Hierarchical planning
 
 A flat action set forces every step onto one level: "engage the enemy" is either a single opaque action or a dozen primitives all competing for the planner's attention. A composite action is both at once — an ordinary action to the level that contains it, sequenced by its `preconditions`, `effects`, and `cost`, and a planner of its own when execution reaches it. `GOAPSubPlanner` is the ready-made value type: its `children` are `GOAPTask`s, each either a primitive action or another sub-planner, so hierarchies nest to any depth. A composite of your own conforms to `GOAPCompositeAction`; wrap it in `GOAPSubPlanner(_:)` to use it in a task set.
@@ -260,7 +286,7 @@ Each level is planned from what its sub-planners declare, so a plan can stop wor
 
 - `BooleanWorldState` operations are single 64-bit ALU ops. Plans of 5–10 actions over a dozen action types resolve in tens of microseconds.
 - The A\* loop uses a closed set with reopen-on-better-g, so stale frontier entries are discarded immediately instead of re-expanded.
-- The `GOAPPlanner.maxNodes` cap (default 10,000) protects against runaway searches if your action set has bad cycles or your heuristic is too weak.
+- The `GOAPPlanner.maxNodes` cap (default 10,000) protects against runaway searches if your action set has bad cycles or your heuristic is too weak. `search` reports `.nodeLimitReached` when the cap, rather than the goal, is what stopped it.
 - The default heuristic counts unsatisfied facts. It is fast and produces sensible plans, but is not strictly admissible when one action satisfies multiple facts at once. In rare cases the returned plan may be one action longer than truly optimal — the standard GOAP trade-off.
 
 ## Why this exists

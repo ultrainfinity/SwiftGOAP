@@ -24,6 +24,9 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// contains both the action sequence and the trajectory of intermediate
     /// states. An empty plan (`isEmpty == true`) means the start state already
     /// satisfies the goal.
+    ///
+    /// `nil` does not say why there is no plan. Call `search(from:goal:actions:)`
+    /// with the same arguments to find out.
     public func plan<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -44,21 +47,78 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         goal: State.Conditions,
         actionsFor: (State) -> [Action]
     ) -> GOAPPlan<Action>? where Action.State == State {
-        if case .found(let plan) = search(from: start, goal: goal, actionsFor: actionsFor) {
-            return plan
-        }
-        return nil
+        runSearch(from: start, goal: goal, actionsFor: actionsFor, trackingActions: false).plan
     }
 
-    /// The A* search behind every `plan` overload. Unlike `plan`, it tells a
-    /// goal that cannot be reached apart from a search cut short by `maxNodes`.
-    private func search<Action: GOAPAction>(
+    /// Runs the same search as `plan(from:goal:actions:)` and reports
+    /// everything it found out: the plan or the reason there is none, how much
+    /// work the search did, how near the goal the actions can get, and which
+    /// actions never became applicable. See `GOAPSearchReport`.
+    ///
+    /// Use it while building a domain, or when `plan` returns `nil` and you
+    /// need to know whether to raise `maxNodes` or fix the actions. `plan`
+    /// stays the call for the hot path: it finds the same plan and skips the
+    /// per-action bookkeeping.
+    public func search<Action: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        actions: [Action]
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        search(from: start, goal: goal, actionsFor: { _ in actions })
+    }
+
+    /// Same as `search(from:goal:actions:)`, with actions generated per state.
+    public func search<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
         actionsFor: (State) -> [Action]
-    ) -> GOAPSearchOutcome<Action> where Action.State == State {
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        runSearch(from: start, goal: goal, actionsFor: actionsFor, trackingActions: true)
+    }
+
+    /// Convenience overload of `search` that takes a `GOAPGoal`.
+    public func search<Action: GOAPAction>(
+        from start: State,
+        goal: GOAPGoal<State>,
+        actions: [Action]
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        search(from: start, goal: goal.conditions, actions: actions)
+    }
+
+    /// Convenience overload of `search` combining `GOAPGoal` with a dynamic
+    /// action source.
+    public func search<Action: GOAPAction>(
+        from start: State,
+        goal: GOAPGoal<State>,
+        actionsFor: (State) -> [Action]
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        search(from: start, goal: goal.conditions, actionsFor: actionsFor)
+    }
+
+    /// The A* search behind every `plan` and `search` overload.
+    ///
+    /// The counters and the closest-state bookkeeping cost a few integer
+    /// operations per generated state, so they are always on. Telling actions
+    /// apart by name costs a set lookup per action per expansion and happens
+    /// only when `trackingActions` is set.
+    private func runSearch<Action: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        actionsFor: (State) -> [Action],
+        trackingActions: Bool
+    ) -> GOAPSearchReport<Action> where Action.State == State {
         if start.satisfies(goal) {
-            return .found(GOAPPlan(actions: [], states: [start]))
+            let plan = GOAPPlan<Action>(actions: [], states: [start])
+            return GOAPSearchReport(
+                result: .success(plan),
+                statistics: GOAPSearchStatistics(
+                    expandedNodes: 0, generatedNodes: 0, reachedStates: 1,
+                    reopenedNodes: 0, peakFrontier: 0
+                ),
+                closest: plan,
+                remainingDistance: 0,
+                inapplicableActions: []
+            )
         }
 
         var gScore: [State: Int] = [start: 0]
@@ -68,10 +128,53 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         // which preserves correctness when the heuristic is inadmissible.
         var closed: Set<State> = []
 
+        let startDistance = start.heuristicDistance(to: goal)
         var frontier = PriorityQueue<State>()
-        frontier.enqueue(start, priority: start.heuristicDistance(to: goal))
+        frontier.enqueue(start, priority: startDistance)
 
-        var expansions = 0
+        var expanded = 0
+        var generated = 0
+        var reopened = 0
+        var peakFrontier = 1
+
+        // The reached state nearest the goal, for the report of a failed search.
+        var nearest = start
+        var nearestDistance = startDistance
+        var nearestCost = 0
+
+        // Action names in the order first met, and those that ever applied.
+        var offered: [String] = []
+        var seen: Set<String> = []
+        var applied: Set<String> = []
+
+        func report(
+            _ result: Result<GOAPPlan<Action>, GOAPSearchFailure>
+        ) -> GOAPSearchReport<Action> {
+            let closest: GOAPPlan<Action>
+            let remaining: Int
+            switch result {
+            case .success(let plan):
+                closest = plan
+                remaining = 0
+            case .failure:
+                let (acts, states) = reconstruct(target: nearest, cameFrom: cameFrom)
+                closest = GOAPPlan(actions: acts, states: states)
+                remaining = nearestDistance
+            }
+            return GOAPSearchReport(
+                result: result,
+                statistics: GOAPSearchStatistics(
+                    expandedNodes: expanded,
+                    generatedNodes: generated,
+                    reachedStates: gScore.count,
+                    reopenedNodes: reopened,
+                    peakFrontier: peakFrontier
+                ),
+                closest: closest,
+                remainingDistance: remaining,
+                inapplicableActions: offered.filter { !applied.contains($0) }
+            )
+        }
 
         while let current = frontier.dequeue() {
             // Stale frontier entries get skipped here — we already finalized
@@ -81,16 +184,22 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
 
             if current.satisfies(goal) {
                 let (acts, states) = reconstruct(target: current, cameFrom: cameFrom)
-                return .found(GOAPPlan(actions: acts, states: states))
+                return report(.success(GOAPPlan(actions: acts, states: states)))
             }
 
-            expansions += 1
-            if expansions > maxNodes { return .limitReached }
+            if expanded >= maxNodes { return report(.failure(.nodeLimitReached)) }
+            expanded += 1
 
             let currentG = gScore[current] ?? .max
 
             for action in actionsFor(current) {
-                guard current.satisfies(action.preconditions) else { continue }
+                let applies = current.satisfies(action.preconditions)
+                if trackingActions {
+                    let name = action.name
+                    if seen.insert(name).inserted { offered.append(name) }
+                    if applies { applied.insert(name) }
+                }
+                guard applies else { continue }
                 let stepCost = action.cost(in: current)
                 precondition(stepCost >= 0, "action '\(action.name)' has negative cost")
 
@@ -101,14 +210,23 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                     gScore[next] = tentativeG
                     cameFrom[next] = (current, action)
                     // Reopen if we previously closed this state at a worse g.
-                    closed.remove(next)
-                    let f = tentativeG + next.heuristicDistance(to: goal)
-                    frontier.enqueue(next, priority: f)
+                    if closed.remove(next) != nil { reopened += 1 }
+                    let distance = next.heuristicDistance(to: goal)
+                    frontier.enqueue(next, priority: tentativeG + distance)
+
+                    generated += 1
+                    if frontier.count > peakFrontier { peakFrontier = frontier.count }
+                    if distance < nearestDistance
+                        || (distance == nearestDistance && tentativeG < nearestCost) {
+                        nearest = next
+                        nearestDistance = distance
+                        nearestCost = tentativeG
+                    }
                 }
             }
         }
 
-        return .unreachable
+        return report(.failure(.unreachable))
     }
 
     /// Convenience overload that takes a `GOAPGoal`.
@@ -328,29 +446,31 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         // A recovery search leaves them out at exactly that state.
         var excluded: [State: Set<Int>] = [:]
 
-        func searchLevel(from state: State) -> GOAPSearchOutcome<GOAPIndexedTask<Primitive>> {
-            search(from: state, goal: goal, actionsFor: { node in
+        func searchLevel(
+            from state: State
+        ) -> Result<GOAPPlan<GOAPIndexedTask<Primitive>>, GOAPSearchFailure> {
+            runSearch(from: state, goal: goal, actionsFor: { node in
                 let skip = excluded[node]
                 var offered: [GOAPIndexedTask<Primitive>] = []
                 for (index, task) in tasksFor(node).enumerated() where skip?.contains(index) != true {
                     offered.append(GOAPIndexedTask(index: index, task: task))
                 }
                 return offered
-            })
+            }, trackingActions: false).result
         }
 
         // `pending` is the plan currently being walked; `cursor` the next step
         // of it. `segmentStart` is where `pending` begins in `states`.
         var pending: [GOAPIndexedTask<Primitive>]
         switch searchLevel(from: start) {
-        case .found(let levelPlan):
+        case .success(let levelPlan):
             pending = levelPlan.actions
-        case .unreachable:
+        case .failure(.unreachable):
             if let owner {
                 return .failure(.refinementFailed(subPlanner: owner, depth: depth))
             }
             return .failure(.noPlan)
-        case .limitReached:
+        case .failure(.nodeLimitReached):
             return .failure(.nodeLimitReached(subPlanner: owner, depth: depth))
         }
 
@@ -442,7 +562,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             if let failedTask {
                 excluded[actual, default: []].insert(failedTask)
             }
-            guard case .found(let rest) = searchLevel(from: actual) else {
+            guard case .success(let rest) = searchLevel(from: actual) else {
                 return .failure(failure)
             }
             pending = rest.actions
@@ -467,15 +587,6 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         }
         return (actions.reversed(), states.reversed())
     }
-}
-
-/// How one A* search ended.
-private enum GOAPSearchOutcome<Action: GOAPAction> {
-    case found(GOAPPlan<Action>)
-    /// Every reachable state was examined; none satisfies the goal.
-    case unreachable
-    /// The search stopped at `maxNodes` expansions with states left to try.
-    case limitReached
 }
 
 /// A task tagged with its position in the list its level offered for a state,

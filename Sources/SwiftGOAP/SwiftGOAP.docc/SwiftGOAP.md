@@ -53,6 +53,12 @@ The returned ``GOAPPlan`` carries the action sequence, total cost, and the traje
 - ``GOAPPlanner``
 - ``GoalSelectionStrategy``
 
+### Diagnostics
+
+- ``GOAPSearchReport``
+- ``GOAPSearchStatistics``
+- ``GOAPSearchFailure``
+
 ### Hierarchical planning
 
 - ``GOAPCompositeAction``
