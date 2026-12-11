@@ -191,24 +191,23 @@ The bound also saves work. Under `.maxUtility`, a goal whose priority, less the 
 
 ## Executing a plan
 
-The planner returns the action sequence; running it is up to you.
+The planner returns the action sequence; running it is up to you. A plan's effects are predictions, so don't count actions off as you perform them — ask the plan where it stands in the world as it actually is:
 
 ```swift
-guard let plan = planner.plan(from: currentWorldState, goal: goal, actions: actions) else {
-    return    // no plan exists right now
-}
-
-var state = currentWorldState
-for action in plan.actions {
-    guard state.satisfies(action.preconditions) else { break }   // world drifted, re-plan
-    perform(action)
-    state = state.applying(action.effects)
+// Each frame, with the state as observed right now:
+switch plan.resumeIndex(from: world.state, goal: goal) {
+case nil:
+    replan()                        // nothing left of the plan fits the world
+case plan.count:
+    finished()                      // the goal holds
+case let index?:
+    perform(plan.actions[index])    // the first action that is still needed
 }
 ```
 
-You can also use `plan.states` directly — it contains the start state, every intermediate state, and the goal-satisfying final state. Handy for visualisation and debugging.
+`resumeIndex(from:goal:)` returns the latest point from which the rest of the plan, carried out from the observed state, still reaches the goal. It moves forward as actions complete, jumps ahead when the world gets there without the agent (someone hands over a loaded gun), and falls back when progress is undone. It returns `nil` when the world has drifted too far (a door closed, the ammo is gone) — the moment to plan again. No search runs; the check is a handful of `satisfies` and `applying` calls.
 
-When the world drifts (a door closes, ammo is taken), drop the plan and re-plan from the new state. Re-planning is cheap.
+`plan.replayed(from:startingAt:)` re-simulates what is left from the observed state, which gives its real trajectory and, through `totalCost`, its real remaining cost. `plan.states` holds the trajectory predicted when the plan was made: the start state, every intermediate state, and the goal-satisfying final state. Handy for visualisation and debugging.
 
 ## When there is no plan
 
