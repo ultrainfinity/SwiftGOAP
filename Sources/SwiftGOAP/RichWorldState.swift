@@ -27,8 +27,8 @@ public enum StateCondition: Hashable, Sendable {
     /// Whether `value` matches this condition.
     public func matches(_ value: StateValue) -> Bool {
         switch self {
-        case .equals(let target):    return value == target
-        case .notEquals(let target): return value != target
+        case .equals(let target):    return Self.equal(value, target)
+        case .notEquals(let target): return !Self.equal(value, target)
         case .greaterThan(let t):
             guard let n = value.numeric else { return false }
             return n > t
@@ -41,6 +41,19 @@ public enum StateCondition: Hashable, Sendable {
         case .lessThanOrEqual(let t):
             guard let n = value.numeric else { return false }
             return n <= t
+        }
+    }
+
+    /// Equality as conditions see it: an `.integer` and a `.real` holding the
+    /// same number are equal, so a fact that drifts between the two numeric
+    /// cases (`5` plus `1.0`, or a `6.0` literal against an integer `6`) still
+    /// matches. Values of the same case compare exactly.
+    private static func equal(_ lhs: StateValue, _ rhs: StateValue) -> Bool {
+        switch (lhs, rhs) {
+        case (.integer(let i), .real(let d)), (.real(let d), .integer(let i)):
+            return Double(i) == d
+        default:
+            return lhs == rhs
         }
     }
 }
@@ -64,7 +77,7 @@ public enum StateEffect: Hashable, Sendable {
 /// Use this when your world has numeric quantities (health, ammo, distance) or
 /// when the set of facts changes at runtime. For pure boolean worlds with a
 /// fixed schema, `BooleanWorldState` is faster.
-public struct RichWorldState: WorldState, Sendable {
+public struct RichWorldState: PinnableWorldState, Sendable {
     public typealias Conditions = [String: StateCondition]
     public typealias Effects = [String: StateEffect]
 
@@ -96,6 +109,33 @@ public struct RichWorldState: WorldState, Sendable {
             }
         }
         return RichWorldState(next)
+    }
+
+    /// Goal conditions for `effects`, read off this state — the state the
+    /// effects produce. A `.set` fact must equal its value here. A fact that
+    /// was added to must be at least its value here, and one that was
+    /// subtracted from at most, so delivering more than the declared change
+    /// still satisfies the goal. Traps if a named fact is missing — there is
+    /// no value to pin it to.
+    public func conditions(pinning effects: [String: StateEffect]) -> [String: StateCondition] {
+        var pinned: [String: StateCondition] = [:]
+        for (key, effect) in effects {
+            guard let value = values[key] else {
+                preconditionFailure(
+                    "RichWorldState: cannot pin missing fact '\(key)'. " +
+                    "Initialize it with .set before pinning an effect on it."
+                )
+            }
+            switch (effect, value.numeric) {
+            case (.add(let delta), let reached?):
+                pinned[key] = delta >= 0 ? .greaterThanOrEqual(reached) : .lessThanOrEqual(reached)
+            case (.subtract(let delta), let reached?):
+                pinned[key] = delta > 0 ? .lessThanOrEqual(reached) : .greaterThanOrEqual(reached)
+            default:
+                pinned[key] = .equals(value)
+            }
+        }
+        return pinned
     }
 
     public func heuristicDistance(to conditions: [String: StateCondition]) -> Int {

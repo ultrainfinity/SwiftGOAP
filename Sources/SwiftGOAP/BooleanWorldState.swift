@@ -12,7 +12,7 @@
 ///
 /// Use this state type when speed matters and the world's facts are all
 /// boolean. All comparisons and updates run in O(1) on a single 64-bit word.
-public struct BooleanWorldState: WorldState, Sendable {
+public struct BooleanWorldState: PinnableWorldState, Sendable {
     public typealias Conditions = BooleanWorldState
     public typealias Effects = BooleanWorldState
 
@@ -77,6 +77,10 @@ public struct BooleanWorldState: WorldState, Sendable {
         return BooleanWorldState(bits: newBits, mask: newMask)
     }
 
+    public func conditions(pinning effects: BooleanWorldState) -> BooleanWorldState {
+        BooleanWorldState(bits: bits & effects.mask, mask: effects.mask)
+    }
+
     public func heuristicDistance(to conditions: BooleanWorldState) -> Int {
         let care = conditions.mask
         let diff = (bits ^ conditions.bits) & care
@@ -92,8 +96,8 @@ public struct BooleanWorldState: WorldState, Sendable {
 /// ```swift
 /// enum Fact: Int { case hasGun, gunLoaded, enemyDead }
 /// var s = BooleanWorldState.facts([(Fact.hasGun, true), (.gunLoaded, false)])
-/// s.set(.enemyDead, to: false)
-/// s.get(.hasGun)        // → Optional(true)
+/// s.set(Fact.enemyDead, to: false)
+/// s.get(Fact.hasGun)    // → Optional(true)
 /// ```
 extension BooleanWorldState {
     public static func facts<F: RawRepresentable>(_ pairs: [(F, Bool)]) -> BooleanWorldState

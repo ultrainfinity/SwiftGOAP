@@ -28,6 +28,30 @@ final class RichWorldStateTests: XCTestCase {
         XCTAssertFalse(s.satisfies(["location": .equals("garden")]))
     }
 
+    func testEqualsMatchesAcrossIntegerAndReal() {
+        let s = RichWorldState(["fuel": 6, "level": 2.0, "half": 2.5])
+        XCTAssertTrue(s.satisfies(["fuel": .equals(6.0)]))
+        XCTAssertTrue(s.satisfies(["level": .equals(2)]))
+        XCTAssertFalse(s.satisfies(["half": .equals(2)]))
+        XCTAssertFalse(s.satisfies(["fuel": .notEquals(6.0)]))
+        XCTAssertTrue(s.satisfies(["half": .notEquals(2)]))
+    }
+
+    func testEqualsStaysExactWithinOneNumericCase() {
+        // Adjacent integers beyond 2^53 collapse to one Double; same-case
+        // comparison must not go through Double.
+        let big = 9_007_199_254_740_993
+        let s = RichWorldState(["id": .integer(big)])
+        XCTAssertFalse(s.satisfies(["id": .equals(.integer(big - 1))]))
+        XCTAssertTrue(s.satisfies(["id": .equals(.integer(big))]))
+    }
+
+    func testEqualsDoesNotMixNumbersWithOtherKinds() {
+        let s = RichWorldState(["flag": true, "name": "1"])
+        XCTAssertFalse(s.satisfies(["flag": .equals(1)]))
+        XCTAssertFalse(s.satisfies(["name": .equals(1)]))
+    }
+
     func testNotEquals() {
         let s = RichWorldState(["state": "alive"])
         XCTAssertTrue(s.satisfies(["state": .notEquals("dead")]))
