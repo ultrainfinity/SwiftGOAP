@@ -26,11 +26,16 @@ public protocol GOAPAction: Sendable {
     /// whatever the state. Defaults to 0, which promises nothing.
     ///
     /// Declare it when you override `cost(in:)`. The planner checks every step
-    /// it takes against the bound and stops with a precondition failure when
-    /// `cost(in:)` returns less — a cost that dips below what was promised is
-    /// almost always a bug in the cost function, and one that quietly sends
-    /// the search down the wrong route. The planner also uses the bound to
-    /// skip goals that cannot win under `.maxUtility`.
+    /// it takes against the bound. In a debug build it stops with a
+    /// precondition failure when `cost(in:)` returns less — a cost that dips
+    /// below what was promised is almost always a bug in the cost function.
+    /// In a release build the search carries on with the cost the step
+    /// reported: the plan is still the cheapest for the costs as they are,
+    /// and a shipped game does not go down over a cost function.
+    ///
+    /// The planner also uses the bound to skip goals that cannot win under
+    /// `.maxUtility`. That is where a broken bound shows in a release build:
+    /// a goal skipped on the strength of it might have been the better one.
     ///
     /// A bound of 1 or more on every action is what keeps the "unsatisfied
     /// facts" heuristic from overestimating in the simplest case.
@@ -133,7 +138,9 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     ///     really costs, the better the route.
     ///   - minimumCost: The least `dynamicCost` returns in any state. Leave
     ///     it out to get `cost` when there is no `dynamicCost`, and 0 — no
-    ///     promise — when there is one.
+    ///     promise — when there is one. A bound that cannot be true is a
+    ///     precondition failure here, where it is declared: a negative one,
+    ///     or one above `cost` when there is no `dynamicCost`.
     ///   - preconditions: What must hold for the containing level to use the
     ///     sub-planner.
     ///   - effects: What the sub-planner promises to the containing level.
@@ -151,6 +158,13 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
         childrenFor: @escaping @Sendable (State) -> [GOAPTask<Primitive>],
         subGoal: @escaping @Sendable (State) -> State.Conditions
     ) {
+        if let minimumCost,
+           let problem = Self.boundViolation(
+               name: name, cost: cost, minimumCost: minimumCost,
+               hasDynamicCost: dynamicCost != nil
+           ) {
+            preconditionFailure(problem)
+        }
         self.name = name
         self.cost = cost
         self.minimumCost = minimumCost ?? (dynamicCost == nil ? cost : 0)
@@ -193,7 +207,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
             name: composite.name,
             cost: composite.cost,
             dynamicCost: { composite.cost(in: $0) },
-            minimumCost: composite.minimumCost,
+            minimumCost: Swift.max(0, composite.minimumCost),
             preconditions: composite.preconditions,
             effects: composite.effects,
             childrenFor: { composite.subActions(in: $0) },
@@ -209,7 +223,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
             name: composite.name,
             cost: composite.cost,
             dynamicCost: { composite.cost(in: $0) },
-            minimumCost: composite.minimumCost,
+            minimumCost: Swift.max(0, composite.minimumCost),
             preconditions: composite.preconditions,
             effects: composite.effects,
             childrenFor: { composite.subActions(in: $0).map { .primitive($0) } },
@@ -219,6 +233,24 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
 
     public func cost(in state: State) -> Int {
         resolveCost?(state) ?? cost
+    }
+
+    /// What is wrong with `minimumCost` as the bound of a sub-planner with
+    /// this `cost`, or `nil` when it can be true: not negative, and not above
+    /// a cost that never changes.
+    static func boundViolation(
+        name: String,
+        cost: Int,
+        minimumCost: Int,
+        hasDynamicCost: Bool
+    ) -> String? {
+        if minimumCost < 0 {
+            return "sub-planner '\(name)' declares a negative minimumCost (\(minimumCost))"
+        }
+        if !hasDynamicCost && minimumCost > cost {
+            return "sub-planner '\(name)' declares a minimumCost of \(minimumCost), above its fixed cost of \(cost)"
+        }
+        return nil
     }
 
     public func subActions(in state: State) -> [GOAPTask<Primitive>] {

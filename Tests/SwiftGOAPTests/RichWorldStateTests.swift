@@ -136,4 +136,82 @@ final class RichWorldStateTests: XCTestCase {
         // missing key or on a .bool/.text fact traps. Documented in
         // StateEffect's docstring.
     }
+
+    // MARK: - Deltas an Int cannot hold
+
+    func testWholeDeltaTooLargeForAnIntMakesTheFactReal() {
+        let state = RichWorldState(["gold": 0])
+
+        XCTAssertEqual(state.applying(["gold": .add(1e20)]).values["gold"], .real(1e20))
+        XCTAssertEqual(state.applying(["gold": .subtract(1e20)]).values["gold"], .real(-1e20))
+    }
+
+    func testSumThatOverflowsMakesTheFactReal() {
+        let top = RichWorldState(["gold": .integer(.max)])
+        let bottom = RichWorldState(["gold": .integer(.min)])
+
+        XCTAssertEqual(top.applying(["gold": .add(1)]).values["gold"], .real(Double(Int.max) + 1))
+        XCTAssertEqual(bottom.applying(["gold": .subtract(1)]).values["gold"], .real(Double(Int.min) - 1))
+        // Right at the edge the sum still fits and stays an integer.
+        XCTAssertEqual(top.applying(["gold": .subtract(1)]).values["gold"], .integer(.max - 1))
+        XCTAssertEqual(bottom.applying(["gold": .add(1)]).values["gold"], .integer(.min + 1))
+    }
+
+    func testInfiniteAndNaNDeltasMakeTheFactReal() {
+        let state = RichWorldState(["gold": 7])
+
+        XCTAssertEqual(state.applying(["gold": .add(.infinity)]).values["gold"], .real(.infinity))
+        XCTAssertEqual(state.applying(["gold": .subtract(.infinity)]).values["gold"], .real(-.infinity))
+        guard case .real(let value)? = state.applying(["gold": .add(.nan)]).values["gold"] else {
+            return XCTFail("expected a real fact")
+        }
+        XCTAssertTrue(value.isNaN)
+    }
+
+    func testNegativeZeroIsAWholeDelta() {
+        let state = RichWorldState(["gold": 7])
+        XCTAssertEqual(state.applying(["gold": .add(-0.0)]).values["gold"], .integer(7))
+    }
+
+    func testWholeNumberAcceptsExactlyWhatAnIntHolds() {
+        XCTAssertEqual(RichWorldState.wholeNumber(3), 3)
+        XCTAssertEqual(RichWorldState.wholeNumber(-3), -3)
+        XCTAssertEqual(RichWorldState.wholeNumber(0), 0)
+        XCTAssertEqual(RichWorldState.wholeNumber(-0.0), 0)
+        XCTAssertNil(RichWorldState.wholeNumber(2.5))
+        XCTAssertNil(RichWorldState.wholeNumber(-0.5))
+        XCTAssertNil(RichWorldState.wholeNumber(.infinity))
+        XCTAssertNil(RichWorldState.wholeNumber(-.infinity))
+        XCTAssertNil(RichWorldState.wholeNumber(.nan))
+        XCTAssertNil(RichWorldState.wholeNumber(.leastNonzeroMagnitude))
+
+        // The edges of Int: -2^(n-1) fits, 2^(n-1) does not.
+        let limit = Double(Int.max / 2 + 1) * 2
+        XCTAssertEqual(RichWorldState.wholeNumber(-limit), .min)
+        XCTAssertNil(RichWorldState.wholeNumber(limit))
+        XCTAssertNil(RichWorldState.wholeNumber(-limit.nextUp.magnitude * 2))
+        // The largest double below the limit is a whole number that fits.
+        let justBelow = limit.nextDown
+        XCTAssertEqual(RichWorldState.wholeNumber(justBelow).map(Double.init), justBelow)
+        XCTAssertNil(RichWorldState.wholeNumber((-limit).nextDown))
+    }
+
+    func testPlanningThroughNumericEffectsIsUnchanged() {
+        // The whole-number path the planner takes on every numeric step.
+        let mine = BasicAction<RichWorldState>(
+            name: "mine", cost: 1,
+            preconditions: ["stamina": .greaterThanOrEqual(1)],
+            effects: ["gold": .add(1), "stamina": .subtract(1), "heat": .add(0.5)]
+        )
+        let plan = GOAPPlanner<RichWorldState>().plan(
+            from: RichWorldState(["gold": 0, "stamina": 5, "heat": 0.0]),
+            goal: ["gold": .greaterThanOrEqual(3)],
+            actions: [mine]
+        )
+
+        XCTAssertEqual(plan?.count, 3)
+        XCTAssertEqual(plan?.states.last?.values["gold"], .integer(3))
+        XCTAssertEqual(plan?.states.last?.values["stamina"], .integer(2))
+        XCTAssertEqual(plan?.states.last?.values["heat"], .real(1.5))
+    }
 }

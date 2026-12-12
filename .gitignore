@@ -31,6 +31,9 @@ playground.xcworkspace
 
 .build/
 
+# The link-check package under Tests/ resolves the root package by path.
+Tests/NoFoundationLinkCheck/Package.resolved
+
 # Locally generated DocC output — CI rebuilds and deploys to GitHub Pages.
 docs/
 
