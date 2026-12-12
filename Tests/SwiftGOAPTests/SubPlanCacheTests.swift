@@ -213,13 +213,15 @@ final class SubPlanCacheTests: XCTestCase {
     }
 
     func testSharedBetweenThreads() {
+        // Local copies, declared before any closure uses them: older compilers
+        // reject a closure that captures a name declared later in the scope.
+        let planner = self.planner, tasks = self.tasks, goal = self.goal
         let cache = Cache(relevantMasks: masks())
         let starts = (0..<256).map { BooleanWorldState(bits: UInt64($0) * 0x0101, mask: 0xFFFF) }
         let expected = starts.map { describe(planner.planHierarchically(from: $0, goal: goal, tasks: tasks)) }
         let results = UnsafeMutableBufferPointer<String>.allocate(capacity: starts.count * 4)
         results.initialize(repeating: "")
         defer { results.deallocate() }
-        let planner = self.planner, tasks = self.tasks, goal = self.goal
         DispatchQueue.concurrentPerform(iterations: 4) { worker in
             for (i, start) in starts.enumerated() {
                 results[worker * starts.count + i] = describe(
