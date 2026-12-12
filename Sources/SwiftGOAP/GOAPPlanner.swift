@@ -1,3 +1,11 @@
+/// `true` where `assert` is checked: a debug (`-Onone`) build. Read once.
+let assertionsAreEnabled: Bool = {
+    var enabled = false
+    // The closure runs only where assertions are evaluated.
+    assert({ enabled = true; return true }())
+    return enabled
+}()
+
 /// A goal-oriented planner that finds the cheapest action sequence taking a
 /// start state to a state satisfying a goal.
 ///
@@ -14,6 +22,13 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// Cap on the number of states expanded before the planner gives up. This
     /// prevents pathological search trees from running forever.
     public var maxNodes: Int
+
+    /// Whether a step that costs less than its action's `minimumCost` stops
+    /// the search with a precondition failure. On where assertions are — a
+    /// debug build — and off in a release build, where the search carries on
+    /// with the cost the step reported. Internal so the tests can see the
+    /// release behaviour from a debug build.
+    var trapsOnCostBelowMinimum = assertionsAreEnabled
 
     public init(maxNodes: Int = 10_000) {
         self.maxNodes = maxNodes
@@ -204,7 +219,13 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 // Two integer compares on the way through; the message is
                 // only built when a cost is actually out of bounds.
                 if stepCost < 0 || stepCost < action.minimumCost {
-                    preconditionFailure(Self.costViolation(of: action, cost: stepCost) ?? "")
+                    // A negative cost breaks the search itself, so it is
+                    // fatal everywhere. A cost below the declared bound does
+                    // not: the search stays sound with the cost as reported,
+                    // so only a debug build stops for it.
+                    if stepCost < 0 || trapsOnCostBelowMinimum {
+                        preconditionFailure(Self.costViolation(of: action, cost: stepCost) ?? "")
+                    }
                 }
 
                 let next = current.applying(action.effects)

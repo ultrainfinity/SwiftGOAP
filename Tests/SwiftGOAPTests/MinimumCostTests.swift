@@ -2,8 +2,8 @@ import XCTest
 @testable import SwiftGOAP
 
 /// `GOAPAction.minimumCost` is a lower bound on `cost(in:)`. The planner
-/// checks every step against it and uses it to skip goals that cannot win
-/// under `.maxUtility`.
+/// checks every step against it — stopping for a cost below it in a debug
+/// build only — and uses it to skip goals that cannot win under `.maxUtility`.
 final class MinimumCostTests: XCTestCase {
     typealias Prim = BasicAction<BooleanWorldState>
 
@@ -224,6 +224,154 @@ final class MinimumCostTests: XCTestCase {
             GOAPPlanner<BooleanWorldState>.costViolation(of: GOAPTask.subPlanner(sub), cost: 1),
             "action 'sub' costs 1, below its minimumCost of 4"
         )
+    }
+
+    // MARK: - A bound that cannot be true is rejected where it is declared
+
+    func testSubPlannerBoundThatCanBeTrueIsAccepted() {
+        typealias Sub = GOAPSubPlanner<Prim>
+
+        XCTAssertNil(Sub.boundViolation(name: "s", cost: 3, minimumCost: 0, hasDynamicCost: false))
+        XCTAssertNil(Sub.boundViolation(name: "s", cost: 3, minimumCost: 2, hasDynamicCost: false))
+        XCTAssertNil(Sub.boundViolation(name: "s", cost: 3, minimumCost: 3, hasDynamicCost: false))
+        // A dynamic cost may well stay above the fixed fallback.
+        XCTAssertNil(Sub.boundViolation(name: "s", cost: 3, minimumCost: 8, hasDynamicCost: true))
+        XCTAssertNil(Sub.boundViolation(name: "s", cost: 3, minimumCost: 0, hasDynamicCost: true))
+    }
+
+    func testSubPlannerBoundAboveAFixedCostIsAViolation() {
+        XCTAssertEqual(
+            GOAPSubPlanner<Prim>.boundViolation(name: "sp", cost: 1, minimumCost: 5, hasDynamicCost: false),
+            "sub-planner 'sp' declares a minimumCost of 5, above its fixed cost of 1"
+        )
+    }
+
+    func testNegativeSubPlannerBoundIsAViolation() {
+        typealias Sub = GOAPSubPlanner<Prim>
+
+        XCTAssertEqual(
+            Sub.boundViolation(name: "a", cost: 1, minimumCost: -5, hasDynamicCost: false),
+            "sub-planner 'a' declares a negative minimumCost (-5)"
+        )
+        XCTAssertEqual(
+            Sub.boundViolation(name: "a", cost: 1, minimumCost: -5, hasDynamicCost: true),
+            "sub-planner 'a' declares a negative minimumCost (-5)"
+        )
+    }
+
+    func testWrappingACompositeDoesNotRejectItsBound() {
+        // The bound is the composite's own declaration, not an argument of the
+        // wrapping initializer. A negative one promises as much as 0 does.
+        struct Composite: GOAPCompositeAction {
+            let name = "composite"
+            let cost = 5
+            let minimumCost = -2
+            let preconditions = BooleanWorldState()
+            let effects = BooleanWorldState.facts([(0, true)])
+            func subActions(in state: BooleanWorldState) -> [Prim] {
+                [Prim(name: "child", preconditions: BooleanWorldState(),
+                      effects: BooleanWorldState.facts([(0, true)]))]
+            }
+        }
+        XCTAssertEqual(GOAPSubPlanner(Composite()).minimumCost, 0)
+    }
+
+    // MARK: - A cost below the bound outside a debug build
+
+    /// A planner that behaves as every planner does in a release build.
+    private var releasePlanner: GOAPPlanner<BooleanWorldState> {
+        var planner = GOAPPlanner<BooleanWorldState>()
+        planner.trapsOnCostBelowMinimum = false
+        return planner
+    }
+
+    func testPlannerStopsForABrokenBoundOnlyWhereAssertionsAreOn() {
+        XCTAssertEqual(GOAPPlanner<BooleanWorldState>().trapsOnCostBelowMinimum, assertionsAreEnabled)
+        #if DEBUG
+        XCTAssertTrue(assertionsAreEnabled)
+        #endif
+    }
+
+    func testCostBelowTheBoundPlansWithTheCostAsReported() {
+        // Costs 1 from the start state though it promised at least 2.
+        let broken = travel(near: 9, far: 1, minimumCost: 2)
+        let honest = travel(near: 9, far: 1, minimumCost: 0)
+        let start = BooleanWorldState.facts([(0, false), (1, false)])
+        let goal = BooleanWorldState.facts([(1, true)])
+
+        let plan = releasePlanner.plan(from: start, goal: goal, actions: [broken])
+        let expected = releasePlanner.plan(from: start, goal: goal, actions: [honest])
+
+        XCTAssertEqual(plan?.actions.map(\.name), ["travel"])
+        XCTAssertEqual(plan?.totalCost, 1)
+        XCTAssertEqual(plan?.totalCost, expected?.totalCost)
+    }
+
+    func testCostBelowTheBoundStillFindsTheCheapestRoute() {
+        // The broken action really is the cheaper way: the search takes it at
+        // the cost it reported rather than charging it the bound it promised.
+        let effects = BooleanWorldState.facts([(1, true)])
+        let shortcut = Travel(
+            name: "shortcut", cost: 5,
+            preconditions: BooleanWorldState(), effects: effects,
+            near: 9, far: 1, minimumCost: 6
+        )
+        let detour = Travel(
+            name: "detour", cost: 3,
+            preconditions: BooleanWorldState(), effects: effects,
+            near: 3, far: 3, minimumCost: 3
+        )
+        let plan = releasePlanner.plan(
+            from: BooleanWorldState.facts([(0, false), (1, false)]),
+            goal: effects,
+            actions: [detour, shortcut]
+        )
+
+        XCTAssertEqual(plan?.actions.map(\.name), ["shortcut"])
+        XCTAssertEqual(plan?.totalCost, 1)
+    }
+
+    func testSubPlannerCostBelowItsBoundDoesNotStopTheHierarchy() {
+        let effects = BooleanWorldState.facts([(1, true)])
+        let child = Prim(name: "child", preconditions: BooleanWorldState(), effects: effects)
+        let sub = GOAPSubPlanner<Prim>(
+            name: "sub", dynamicCost: { _ in 1 }, minimumCost: 4,
+            preconditions: BooleanWorldState(), effects: effects,
+            children: [.primitive(child)]
+        )
+        let result = releasePlanner.planHierarchically(
+            from: BooleanWorldState.facts([(1, false)]),
+            goal: effects,
+            tasks: [.subPlanner(sub)]
+        )
+
+        guard case .success(let plan) = result else {
+            return XCTFail("expected a plan, got \(result)")
+        }
+        XCTAssertEqual(plan.flattened.actions.map(\.name), ["child"])
+    }
+
+    func testMaxUtilityWithABrokenBoundStillChoosesAGoal() {
+        // Where a broken bound shows in a release build. "low" is planned
+        // first and scores 3 - 1 = 2. "high" could score at most 4 - 5 = -1
+        // if the bound were true, so it is skipped without a search — though
+        // with the cost as it really is it would have scored 3 and won.
+        let broken = travel(near: 9, far: 1, minimumCost: 5)
+        let goals: [GOAPGoal<BooleanWorldState>] = [
+            GOAPGoal(name: "low", conditions: BooleanWorldState.facts([(1, true)]), priority: 3),
+            GOAPGoal(name: "high", conditions: BooleanWorldState.facts([(1, true)]), priority: 4),
+        ]
+        let start = BooleanWorldState.facts([(0, false), (1, false)])
+        let chosen = releasePlanner.plan(from: start, goals: goals, actions: [broken], selectingBy: .maxUtility)
+
+        // A goal is chosen and its plan is sound; it is not the better goal.
+        XCTAssertEqual(chosen?.goal.name, "low")
+        XCTAssertEqual(chosen?.plan.actions.map(\.name), ["travel"])
+        XCTAssertEqual(chosen?.plan.totalCost, 1)
+
+        // Nothing is skipped under .priority, which does not use the bound.
+        let byPriority = releasePlanner.plan(from: start, goals: goals, actions: [broken], selectingBy: .priority)
+        XCTAssertEqual(byPriority?.goal.name, "high")
     }
 
     func testDynamicCostThatRespectsItsBoundPlansAsBefore() {

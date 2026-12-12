@@ -107,7 +107,7 @@ let plan = planner.plan(from: start, goal: goal, actions: [drinkPotion])
 
 `StateValue` conforms to the literal protocols, so you can write `["health": 20]` instead of `["health": .integer(20)]`. Conditions support `equals`, `notEquals`, `greaterThan`, `greaterThanOrEqual`, `lessThan`, `lessThanOrEqual`; `equals` and `notEquals` compare numbers by value, so an integer `6` matches a real `6.0`. Effects support `set`, `add`, `subtract`.
 
-> **Note**: `.add` / `.subtract` require an existing numeric value (`.integer` or `.real`). Applying them to a `.bool` / `.text` fact, or to a missing key, traps with a precondition failure — catch this in development, not in production. Use `.set(.integer(0))` first to initialise a counter.
+> **Note**: `.add` / `.subtract` require an existing numeric value (`.integer` or `.real`). Applying them to a `.bool` / `.text` fact, or to a missing key, traps with a precondition failure — catch this in development, not in production. Use `.set(.integer(0))` first to initialise a counter. An `.integer` fact stays an integer while the delta is a whole number and the result fits in an `Int`; otherwise it becomes `.real`.
 
 ## Multiple goals
 
@@ -185,9 +185,9 @@ struct OpenDoor: GOAPAction {
 }
 ```
 
-The planner holds the action to its bound: a step that costs less than its `minimumCost`, or less than zero, stops the search with a precondition failure that names the action — a cost function that dips below what it promised is almost always a bug, and one that would otherwise quietly steer the plan. The bound defaults to 0, which promises nothing; `BasicAction` reports its fixed `cost`.
+The planner holds the action to its bound. In a debug build, a step that costs less than its `minimumCost` stops the search with a precondition failure that names the action — a cost function that dips below what it promised is almost always a bug. In a release build the search carries on with the cost the step reported, so a shipped game does not go down over a cost function. A negative cost stops the search in every build. The bound defaults to 0, which promises nothing; `BasicAction` reports its fixed `cost`.
 
-The bound also saves work. Under `.maxUtility`, a goal whose priority, less the smallest `minimumCost` among the actions, cannot beat the best score so far is skipped without a search. The goal chosen is the same as if every goal had been planned.
+The bound also saves work. Under `.maxUtility`, a goal whose priority, less the smallest `minimumCost` among the actions, cannot beat the best score so far is skipped without a search. The goal chosen is the same as if every goal had been planned. That holds as long as the bounds are true: in a release build with a cost below its bound, a goal skipped this way might have been the better one.
 
 ## Executing a plan
 

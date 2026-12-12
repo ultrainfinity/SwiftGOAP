@@ -148,14 +148,16 @@ public struct RichWorldState: PinnableWorldState, Sendable {
     }
 
     /// Adds `delta` to a fact's numeric value, preserving `.integer` if the
-    /// existing value was an integer and the delta is a whole number. Traps if
-    /// the fact is missing or non-numeric — silently overwriting a bool/text
-    /// fact with a number would mask real action-modeling bugs.
+    /// existing value was an integer, the delta is a whole number and the sum
+    /// fits in an `Int`; otherwise the fact becomes `.real`. Traps if the fact
+    /// is missing or non-numeric — silently overwriting a bool/text fact with
+    /// a number would mask real action-modeling bugs.
     private static func combine(_ key: String, current: StateValue?, delta: Double) -> StateValue {
         switch current {
         case .integer(let i):
-            if delta.rounded() == delta {
-                return .integer(i + Int(delta))
+            if let whole = wholeNumber(delta) {
+                let (sum, overflowed) = i.addingReportingOverflow(whole)
+                if !overflowed { return .integer(sum) }
             }
             return .real(Double(i) + delta)
         case .real(let d):
@@ -171,6 +173,23 @@ public struct RichWorldState: PinnableWorldState, Sendable {
                 "Initialize it with .set before applying .add or .subtract."
             )
         }
+    }
+
+    /// `value` as an `Int` when it is a whole number an `Int` can hold, and
+    /// `nil` otherwise — a fraction, a magnitude out of range, infinity, NaN.
+    ///
+    /// Written with comparisons and conversions only. `rounded()` and
+    /// `Int(exactly:)` compile to calls into libm (`round`, `trunc`) on
+    /// x86-64 Linux, and the package links nothing but the standard library:
+    /// an executable that does not import Foundation would fail to link.
+    static func wholeNumber(_ value: Double) -> Int? {
+        // 2^(bitWidth - 1), the first magnitude an `Int` cannot hold, built
+        // from an exactly representable half so it is right on 32-bit too.
+        let limit = Double(Int.max / 2 + 1) * 2
+        // False for NaN as well, which compares false with everything.
+        guard value >= -limit, value < limit else { return nil }
+        let whole = Int(value)
+        return Double(whole) == value ? whole : nil
     }
 }
 

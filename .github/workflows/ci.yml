@@ -52,3 +52,12 @@ jobs:
 
       - name: Build (release)
         run: swift build -c release
+
+      - name: Link and run without Foundation (debug)
+        run: swift run --package-path Tests/NoFoundationLinkCheck
+        # A client that never imports Foundation links only the standard
+        # library on Linux, so a call into libm from SwiftGOAP fails here.
+        # The test binary cannot show it: XCTest brings Foundation with it.
+
+      - name: Link and run without Foundation (release)
+        run: swift run -c release --package-path Tests/NoFoundationLinkCheck
