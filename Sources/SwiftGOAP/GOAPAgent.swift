@@ -109,6 +109,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     private var follower: PlanFollower<Action>?
     private var runningSince = 0
     private var heldLastUpdate = false
+    /// A ban ran out while inertia held the running action.
+    private var banLiftedWhileHeld = false
 
     private var pendingFailure = false
     private var pendingReset = false
@@ -195,33 +197,64 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     ///
     /// Where `State.Conditions` is `Equatable` — it is for both built-in
     /// states — a call that changes nothing costs nothing, and a goal whose
-    /// conditions changed under the same name is planned for afresh. For
-    /// other states the agent cannot tell whether conditions changed: the
-    /// next update re-reads which goals hold and whether the running plan
-    /// still reaches its goal, which takes no search, but a goal it had found
-    /// no plan for is not searched again just because it was passed in again.
-    /// Call `reconsider()` as well if you changed what such a goal asks for.
+    /// conditions changed under the same name is planned for afresh, the
+    /// running goal included. For other states the agent cannot tell whether
+    /// conditions changed: the next update re-reads which goals hold and
+    /// whether the running plan still reaches its goal, which takes no
+    /// search, but a goal it had found no plan for is not searched again just
+    /// because it was passed in again. Call `reconsider()` as well if you
+    /// changed what such a goal asks for.
     public mutating func setGoals(_ newGoals: [GOAPGoal<State>]) {
-        replaceGoals(newGoals, rewritten: [])
-    }
+        // The conditions are compared where their type allows it, whatever
+        // the caller knows about that type at the place of the call.
+        var known: [String: State.Conditions] = [:]
+        for goal in goals where known[goal.name] == nil { known[goal.name] = goal.conditions }
 
-    /// Installs `newGoals`. `rewritten` names the goals known to ask for
-    /// something else than they did under the same name.
-    fileprivate mutating func replaceGoals(_ newGoals: [GOAPGoal<State>], rewritten: Set<String>) {
+        var rewritten: Set<String> = []
+        var provablyTheSame = goals.count == newGoals.count
+        for (position, goal) in newGoals.enumerated() {
+            if provablyTheSame {
+                let old = goals[position]
+                provablyTheSame = old.name == goal.name && old.priority == goal.priority
+            }
+            guard let conditions = known[goal.name] else { continue }
+            switch Self.differ(conditions, goal.conditions) {
+            case true?:
+                rewritten.insert(goal.name)
+                provablyTheSame = false
+            case false?:
+                break
+            case nil:
+                provablyTheSame = false
+            }
+        }
+        guard !provablyTheSame else { return }
+
         let before = goals.map { Signature(name: $0.name, priority: $0.priority) }
         let after = newGoals.map { Signature(name: $0.name, priority: $0.priority) }
         goals = newGoals
         goalsTouched = true
 
-        // What was found out about a goal that now asks for something else
-        // no longer answers for it.
-        if !rewritten.isEmpty { attempts.removeAll { rewritten.contains($0.goal) } }
+        if !rewritten.isEmpty {
+            configChanged = true
+            // What was found out about a goal that now asks for something
+            // else no longer answers for it, and a plan made for what the
+            // running goal used to ask for is made again.
+            attempts.removeAll { rewritten.contains($0.goal) }
+            if let current = currentGoal, rewritten.contains(current.name) { pendingReplan = true }
+        }
         guard before != after else { return }
 
         configChanged = true
         let names = Set(after.map(\.name))
         attempts.removeAll { !names.contains($0.goal) }
         satisfiedGoals.formIntersection(names)
+    }
+
+    /// Whether two conditions differ, or `nil` when their type cannot say.
+    private static func differ(_ old: State.Conditions, _ new: State.Conditions) -> Bool? {
+        guard let comparable = old as? any Equatable else { return nil }
+        return !comparable.isEqual(to: new)
     }
 
     /// Replaces the actions. The next `update` plans again; if the new plan
@@ -298,7 +331,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     public mutating func update(observing state: State, elapsed: Int = 1) -> GOAPAgentUpdate<Action> {
         precondition(elapsed >= 0, "GOAPAgent.update: elapsed must not be negative")
         time = time.addingUpTo(elapsed)
-        let bansLifted = liftExpiredBans()
+        var bansLifted = liftExpiredBans()
         let goalBefore = currentGoal?.name
 
         let isFirst = lastObservation == nil
@@ -328,6 +361,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             need = .requested
         } else if pendingFailure, let running {
             ban(running.name)
+            // The plan in hand just proved it cannot be carried out as it
+            // is: look for one again, even where banning is turned off.
+            attempts.removeAll { $0.goal == currentGoal?.name }
             endReason = .failed
             follower = nil
             need = .actionFailed
@@ -338,6 +374,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         // 2. Inertia: inside the window nothing is re-read.
         if let running, endReason == nil, time - runningSince < inertia(running) {
             heldLastUpdate = true
+            if bansLifted { banLiftedWhileHeld = true }
             refreshDiagnostics()
             return GOAPAgentUpdate(
                 ended: nil, started: nil, current: running, goal: currentGoal,
@@ -346,6 +383,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         }
         let wasHeld = heldLastUpdate
         heldLastUpdate = false
+        bansLifted = bansLifted || banLiftedWhileHeld
+        banLiftedWhileHeld = false
         // A search put off by `retryInterval` has come due.
         let retryDue = retryAt.map { time >= $0 } ?? false
         if retryDue { retryAt = nil }
@@ -504,8 +543,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         switch strategy {
         case .priority:
             for goal in order {
-                if let plan = plan(for: goal, in: state, choosingAfresh: true) {
-                    adopt(plan, for: goal, in: state)
+                if let found = plan(for: goal, in: state, choosingAfresh: true) {
+                    adopt(found.plan, for: goal, in: state)
                     return
                 }
             }
@@ -515,10 +554,10 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             // resort with priority `Int.min` scores no higher than `Int.min`.
             var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>, score: Int)?
             for goal in order {
-                guard let plan = plan(for: goal, in: state, choosingAfresh: true) else { continue }
-                let score = goal.utility(afterPaying: plan.totalCost)
+                guard let found = plan(for: goal, in: state, choosingAfresh: true) else { continue }
+                let score = goal.utility(afterPaying: found.plan.totalCost)
                 if best.map({ score > $0.score }) ?? true {
-                    best = (goal, plan, score)
+                    best = (goal, found.plan, score)
                 }
             }
             if let best {
@@ -530,6 +569,11 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     }
 
     /// A goal that should take over from `current`, with its plan, or `nil`.
+    ///
+    /// Challengers are judged by the plans the agent has for them, which may
+    /// be a little old (see `plan(for:in:choosingAfresh:)`). The one that
+    /// wins is planned for afresh before it is handed back, so the plan that
+    /// gets adopted is always made from the state as it is now.
     private mutating func challenger(
         to current: GOAPGoal<State>,
         following: PlanFollower<Action>,
@@ -541,7 +585,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         case .priority:
             // Only a goal that matters strictly more can interrupt.
             for goal in order where goal.priority > current.priority {
-                if let plan = plan(for: goal, in: state, choosingAfresh: false) { return (goal, plan) }
+                guard let found = plan(for: goal, in: state, choosingAfresh: false) else { continue }
+                if found.madeHere { return (goal, found.plan) }
+                if let fresh = freshPlan(for: goal, in: state) { return (goal, fresh) }
             }
             return nil
 
@@ -549,20 +595,24 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             // The running goal is worth its priority less what is left to pay.
             let remaining = following.plan
                 .replayed(from: state, startingAt: following.cursor)?.totalCost ?? 0
-            var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>)?
+            var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>, madeHere: Bool)?
             // What a challenger has to beat. Like the scores it is compared
             // with, it stays inside `Int` whatever the priority and margin.
             var bestScore = current.utility(afterPaying: remaining)
                 .addingUpTo(Swift.max(0, policy.utilitySwitchMargin))
             for goal in order {
-                guard let plan = plan(for: goal, in: state, choosingAfresh: false) else { continue }
-                let score = goal.utility(afterPaying: plan.totalCost)
+                guard let found = plan(for: goal, in: state, choosingAfresh: false) else { continue }
+                let score = goal.utility(afterPaying: found.plan.totalCost)
                 if score > bestScore {
                     bestScore = score
-                    best = (goal, plan)
+                    best = (goal, found.plan, found.madeHere)
                 }
             }
-            return best
+            guard let best else { return nil }
+            if best.madeHere { return (best.goal, best.plan) }
+            // A fresh plan costs no more than the older one that won, so the
+            // goal still wins with it.
+            return (best.goal, freshPlan(for: best.goal, in: state) ?? best.plan)
         }
     }
 
@@ -583,32 +633,49 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     // MARK: Searching, and remembering searches
 
     /// A plan for `goal` from `state`, or `nil` when there is none or it is
-    /// too soon to look.
+    /// too soon to look. `madeHere` says whether the plan is the answer of a
+    /// search from `state` itself.
     ///
-    /// While the state, the actions, the planner and the bans are what they
-    /// were at the last search for this goal, that search still answers: its
-    /// plan is handed out again, or its failure stands, and nothing is
-    /// searched. New actions, a new planner or a change of bans can change
-    /// the answer outright and are worth a search at once. A state that
-    /// merely moved, perhaps for reasons that have nothing to do with this
-    /// goal, is worth one no more often than `policy.retryInterval` — except
-    /// that a goal which had a plan is looked at straight away when a goal is
-    /// being chosen from scratch (`choosingAfresh`).
+    /// The agent remembers the last search for each goal with what it
+    /// depended on, and asks the planner as rarely as that allows:
+    ///
+    /// - While the state, the actions, the planner and the bans are what they
+    ///   were, the search still answers: its plan is handed out again, or its
+    ///   failure stands.
+    /// - New actions, a new planner or a change of bans can change the answer
+    ///   outright, and are worth a search at once.
+    /// - When only the state moved, perhaps for reasons that have nothing to
+    ///   do with this goal, a failed search is not repeated sooner than
+    ///   `policy.retryInterval`. A plan that was found is still good to judge
+    ///   the goal by for that long, provided it fits the state as it is now:
+    ///   what is left of it is handed out, not `madeHere`. A plan that no
+    ///   longer fits is looked for again straight away, and so is any plan
+    ///   when a goal is being chosen from scratch (`choosingAfresh`).
+    ///
+    /// Whatever was put off is taken up when its time comes: see `retryAt`.
     private mutating func plan(
         for goal: GOAPGoal<State>,
         in state: State,
         choosingAfresh: Bool
-    ) -> GOAPPlan<Action>? {
+    ) -> (plan: GOAPPlan<Action>, madeHere: Bool)? {
         if let attempt = attempts.first(where: { $0.goal == goal.name }),
            attempt.configVersion == configVersion, attempt.banVersion == banVersion {
-            if attempt.state == state {
-                guard let plan = attempt.plan else { return nil }
-                // Hand the plan out again only if it still answers for the
-                // goal: the goal may have been given other conditions in a
-                // way the agent had no means of noticing.
-                if plan.resumeIndex(from: state, goal: goal.conditions) != nil { return plan }
-            } else if !(choosingAfresh && attempt.plan != nil) {
-                let due = attempt.time.addingUpTo(Swift.max(0, policy.retryInterval))
+            let due = attempt.time.addingUpTo(Swift.max(0, policy.retryInterval))
+            if let plan = attempt.plan {
+                // A remembered plan is handed out only if it still answers
+                // for the goal: the world may have moved under it, and the
+                // goal may have been given other conditions in a way the
+                // agent had no means of noticing.
+                let index = plan.resumeIndex(from: state, goal: goal.conditions)
+                if attempt.state == state {
+                    if index != nil { return (plan, true) }
+                } else if !choosingAfresh, time < due, let index, index < plan.count,
+                          let rest = plan.replayed(from: state, startingAt: index) {
+                    retryAt = Swift.min(retryAt ?? due, due)
+                    return (rest, false)
+                }
+            } else {
+                if attempt.state == state { return nil }
                 if time < due {
                     // Not yet; come back to it when the time is up, whether
                     // or not the world moves again before then.
@@ -617,7 +684,12 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 }
             }
         }
+        return freshPlan(for: goal, in: state).map { ($0, true) }
+    }
 
+    /// Searches for a plan for `goal` from `state` and remembers the answer.
+    /// `nil` when there is no plan — or when the goal turns out to hold.
+    private mutating func freshPlan(for goal: GOAPGoal<State>, in state: State) -> GOAPPlan<Action>? {
         let report = search(for: goal, from: state)
         attempts.removeAll { $0.goal == goal.name }
         if let plan = report.plan, plan.isEmpty {
@@ -721,26 +793,11 @@ extension GOAPAgent: CustomStringConvertible {
     }
 }
 
-extension GOAPAgent where Action.State.Conditions: Equatable {
-    /// Replaces the goals, noticing what changed. A call with the goals the
-    /// agent already has does nothing at all; a goal whose conditions differ
-    /// from those it had under the same name is planned for afresh on the
-    /// next `update`. See the general `setGoals(_:)` for the rest.
-    public mutating func setGoals(_ newGoals: [GOAPGoal<State>]) {
-        let unchanged = goals.count == newGoals.count && zip(goals, newGoals).allSatisfy {
-            $0.name == $1.name && $0.priority == $1.priority && $0.conditions == $1.conditions
-        }
-        guard !unchanged else { return }
-
-        var known: [String: State.Conditions] = [:]
-        for goal in goals where known[goal.name] == nil { known[goal.name] = goal.conditions }
-        var rewritten: Set<String> = []
-        for goal in newGoals {
-            if let conditions = known[goal.name], conditions != goal.conditions {
-                rewritten.insert(goal.name)
-            }
-        }
-        replaceGoals(newGoals, rewritten: rewritten)
+private extension Equatable {
+    /// Whether `other` is a value of this type equal to this one.
+    func isEqual(to other: Any) -> Bool {
+        guard let other = other as? Self else { return false }
+        return self == other
     }
 }
 

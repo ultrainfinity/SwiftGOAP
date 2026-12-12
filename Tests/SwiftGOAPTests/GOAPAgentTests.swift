@@ -1002,7 +1002,7 @@ final class GOAPAgentTests: XCTestCase {
         let update = agent.update(observing: guardWorld(fed: false))
 
         XCTAssertEqual(events(update), ["-walkToPost:invalidated", "+eat"])
-        XCTAssertEqual(update.search, .planInvalidated)
+        XCTAssertEqual(update.search, .configurationChanged)
         XCTAssertEqual(agent.currentGoal?.conditions, fed)
         XCTAssertFalse(update.goalChanged, "the goal is still the one called patrol")
     }

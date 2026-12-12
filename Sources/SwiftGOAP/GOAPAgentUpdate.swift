@@ -115,14 +115,19 @@ public struct GOAPAgentPolicy: Equatable, Sendable {
     /// failed. Each failure in a row doubles it, up to `maxFailureCooldown`;
     /// the count starts over once the action completes. 0 turns banning off.
     public var failureCooldown: Int
-    /// The longest a failed action stays unavailable. `Int.max` lets the
-    /// doubling run on for good; 0 turns banning off, like a
-    /// `failureCooldown` of 0.
+    /// The longest a failed action stays unavailable, whatever
+    /// `failureCooldown` says. 0 turns banning off, like a `failureCooldown`
+    /// of 0. To ban a failed action for good, set both to `Int.max`.
     public var maxFailureCooldown: Int
-    /// The least time between two searches for the same goal when the earlier
-    /// one found no plan (or, under `.maxUtility`, a plan that lost). A goal
-    /// is never searched again while the observed state, the configuration
-    /// and the set of banned actions are all what they were.
+    /// The least time between two searches for the same goal when only the
+    /// observed state has changed in between. A search that found no plan is
+    /// not repeated sooner. A plan that was found goes on standing for its
+    /// goal that long, as far as it still fits the state — which is enough to
+    /// tell whether the goal should take over; a goal that does is planned
+    /// for afresh before its plan is adopted, and a plan that no longer fits
+    /// is looked for again at once. A goal is never searched again while the
+    /// observed state, the configuration and the set of banned actions are
+    /// all what they were.
     public var retryInterval: Int
     /// Under `.maxUtility`, by how much another goal's score has to exceed
     /// the running goal's before the agent switches. Keeps two goals of

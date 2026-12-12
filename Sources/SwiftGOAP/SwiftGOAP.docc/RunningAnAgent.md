@@ -73,7 +73,7 @@ Sometimes an action cannot be carried out and the world looks no different for i
 agent.reportFailure(of: action)
 ```
 
-The next update ends the action with `.failed`, leaves it out of the agent's plans for ``GOAPAgentPolicy/failureCooldown``, and plans again — so the agent does not plan straight back into what just failed. Each failure in a row doubles the time, up to ``GOAPAgentPolicy/maxFailureCooldown``; completing the action forgives it. A cooldown of `Int.max` bans the action for good, and one of 0 turns banning off.
+The next update ends the action with `.failed`, leaves it out of the agent's plans for ``GOAPAgentPolicy/failureCooldown``, and plans again — so the agent does not plan straight back into what just failed. Each failure in a row doubles the time, up to ``GOAPAgentPolicy/maxFailureCooldown``; completing the action forgives it. A cooldown of 0 turns banning off; setting both the cooldown and its ceiling to `Int.max` bans a failed action for good.
 
 The ban is a safety net. The better fix is to make the failure a fact ("door is locked") that an action's preconditions mention: then the planner reasons about it instead of waiting it out.
 
@@ -98,7 +98,9 @@ When the observed state and the configuration are what they were, an update cost
 - a ban ran out;
 - a search that had been put off came due.
 
-The agent remembers the last search for each goal together with what it depended on. While the state, the actions, the planner and the bans are what they were, that answer stands — a plan is handed out again, a failure is not retried — and nothing is searched. New actions, a new planner or a change of bans cause a search at once. A world that merely moved does too, but for one goal no more often than ``GOAPAgentPolicy/retryInterval``; a search put off that way runs when the interval is up, whether or not the world moves again. Raise the interval if your state changes every frame for reasons most goals do not care about, such as a position.
+The agent remembers the last search for each goal together with what it depended on. While the state, the actions, the planner and the bans are what they were, that answer stands — a plan is handed out again, a failure is not retried — and nothing is searched. New actions, a new planner or a change of bans cause a search at once.
+
+A world that merely moved is treated more carefully, since it may have moved for reasons a goal does not care about. A search that found no plan is repeated no more often than ``GOAPAgentPolicy/retryInterval``. A plan that was found keeps standing for its goal for that long, as far as it still fits the world: that is enough to tell whether the goal should take over, and a goal that does is planned for afresh before its plan is adopted. A plan that no longer fits is looked for again at once. Whatever was put off runs when the interval is up, whether or not the world moves again. Raise the interval if your state changes every frame for reasons most goals do not care about, such as a position.
 
 ## Time and inertia
 
