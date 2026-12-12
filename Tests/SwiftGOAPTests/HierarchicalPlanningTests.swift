@@ -510,7 +510,7 @@ final class HierarchicalPlanningTests: XCTestCase {
     func testDepthExceededWhenNoExpansionAllowed() {
         XCTAssertEqual(
             solve(agentTasks(), maxDepth: 0).failure,
-            .depthExceeded(subPlanner: "engage")
+            .depthExceeded(subPlanner: "engage", depth: 1)
         )
     }
 
@@ -536,7 +536,13 @@ final class HierarchicalPlanningTests: XCTestCase {
         XCTAssertNotNil(try? solve([.subPlanner(outer)], maxDepth: 3).get())
         XCTAssertEqual(
             solve([.subPlanner(outer)], maxDepth: 1).failure,
-            .depthExceeded(subPlanner: "middle")
+            .depthExceeded(subPlanner: "middle", depth: 2)
+        )
+        // The depth reported is the level the refused sub-plan would have
+        // been at: always one past the limit.
+        XCTAssertEqual(
+            solve([.subPlanner(outer)], maxDepth: 2).failure,
+            .depthExceeded(subPlanner: "inner", depth: 3)
         )
     }
 

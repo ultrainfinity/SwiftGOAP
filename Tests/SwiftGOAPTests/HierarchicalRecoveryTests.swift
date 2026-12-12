@@ -313,7 +313,7 @@ final class HierarchicalRecoveryTests: XCTestCase {
         let tasks: [GOAPTask<Prim>] = [.subPlanner(attack("deep", cost: 1, children: [.primitive(snipe)])), .primitive(snipe)]
         XCTAssertEqual(
             planner.planHierarchically(from: allClear, goal: enemyDead, tasks: tasks, maxDepth: 0).failure,
-            .depthExceeded(subPlanner: "deep")
+            .depthExceeded(subPlanner: "deep", depth: 1)
         )
         XCTAssertEqual(
             names(planner.planHierarchically(

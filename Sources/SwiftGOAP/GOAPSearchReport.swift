@@ -41,7 +41,9 @@ public struct GOAPSearchStatistics: Equatable, Sendable {
     /// The largest the frontier grew, in entries.
     public let peakFrontier: Int
 
-    public init(
+    /// Statistics come from the planner. The initializer is internal so that
+    /// a later release can add a counter without breaking anyone's code.
+    init(
         expandedNodes: Int,
         generatedNodes: Int,
         reachedStates: Int,
@@ -116,7 +118,10 @@ public struct GOAPSearchReport<Action: GOAPAction>: Sendable {
         return nil
     }
 
-    public init(
+    /// Reports come from `GOAPPlanner.search`. The initializer is internal so
+    /// that a report can gain fields later, and so that every report describes
+    /// a search that actually ran.
+    init(
         result: Result<GOAPPlan<Action>, GOAPSearchFailure>,
         statistics: GOAPSearchStatistics,
         closest: GOAPPlan<Action>,

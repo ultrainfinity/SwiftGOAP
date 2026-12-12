@@ -352,26 +352,41 @@ final class MinimumCostTests: XCTestCase {
     }
 
     func testMaxUtilityWithABrokenBoundStillChoosesAGoal() {
-        // Where a broken bound shows in a release build. "low" is planned
-        // first and scores 3 - 1 = 2. "high" could score at most 4 - 5 = -1
-        // if the bound were true, so it is skipped without a search — though
-        // with the cost as it really is it would have scored 3 and won.
-        let broken = travel(near: 9, far: 1, minimumCost: 5)
+        // Where a broken bound shows in a release build. "high" is planned
+        // first and scores 4 - 3 = 1. The cheapest step is declared to cost
+        // 3, so "low" could score at most 3 - 3 = 0 and is skipped without a
+        // search — though travelling really costs 1, and with it "low" would
+        // have scored 2 and won.
+        let long = Travel(
+            name: "long", cost: 3,
+            preconditions: BooleanWorldState(),
+            effects: BooleanWorldState.facts([(2, true)]),
+            near: 3, far: 3, minimumCost: 3
+        )
         let goals: [GOAPGoal<BooleanWorldState>] = [
             GOAPGoal(name: "low", conditions: BooleanWorldState.facts([(1, true)]), priority: 3),
-            GOAPGoal(name: "high", conditions: BooleanWorldState.facts([(1, true)]), priority: 4),
+            GOAPGoal(name: "high", conditions: BooleanWorldState.facts([(2, true)]), priority: 4),
         ]
-        let start = BooleanWorldState.facts([(0, false), (1, false)])
-        let chosen = releasePlanner.plan(from: start, goals: goals, actions: [broken], selectingBy: .maxUtility)
+        let start = BooleanWorldState.facts([(0, false), (1, false), (2, false)])
+
+        let broken = travel(near: 9, far: 1, minimumCost: 5)
+        let chosen = releasePlanner.plan(
+            from: start, goals: goals, actions: [long, broken], selectingBy: .maxUtility
+        )
 
         // A goal is chosen and its plan is sound; it is not the better goal.
-        XCTAssertEqual(chosen?.goal.name, "low")
-        XCTAssertEqual(chosen?.plan.actions.map(\.name), ["travel"])
-        XCTAssertEqual(chosen?.plan.totalCost, 1)
+        XCTAssertEqual(chosen?.goal.name, "high")
+        XCTAssertEqual(chosen?.plan.actions.map(\.name), ["long"])
+        XCTAssertEqual(
+            releasePlanner.plan(from: start, goal: goals[0], actions: [broken])?.totalCost, 1
+        )
 
-        // Nothing is skipped under .priority, which does not use the bound.
-        let byPriority = releasePlanner.plan(from: start, goals: goals, actions: [broken], selectingBy: .priority)
-        XCTAssertEqual(byPriority?.goal.name, "high")
+        // The same costs under a bound that holds: "low" is searched and wins.
+        let honest = travel(near: 9, far: 1, minimumCost: 1)
+        let fair = releasePlanner.plan(
+            from: start, goals: goals, actions: [long, honest], selectingBy: .maxUtility
+        )
+        XCTAssertEqual(fair?.goal.name, "low")
     }
 
     func testDynamicCostThatRespectsItsBoundPlansAsBefore() {

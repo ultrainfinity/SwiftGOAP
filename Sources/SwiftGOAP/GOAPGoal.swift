@@ -18,4 +18,17 @@ public struct GOAPGoal<State: WorldState>: Sendable {
     public func isSatisfied(by state: State) -> Bool {
         state.satisfies(conditions)
     }
+
+    /// What reaching the goal is worth once `cost` has been paid for it:
+    /// `priority - cost`, the score `.maxUtility` ranks goals by.
+    ///
+    /// A priority near the ends of `Int` — `Int.min` for a goal of last resort
+    /// is a natural thing to write — would carry the subtraction out of range,
+    /// so the result stops at the end it was heading for instead of trapping.
+    /// Goals that far down all score `Int.min` and tie with one another.
+    func utility(afterPaying cost: Int) -> Int {
+        let (value, overflowed) = priority.subtractingReportingOverflow(cost)
+        if !overflowed { return value }
+        return cost > 0 ? .min : .max
+    }
 }
