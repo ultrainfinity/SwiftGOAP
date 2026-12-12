@@ -12,8 +12,9 @@
 /// if let current = update.current { perform(current) }
 /// ```
 ///
-/// **The world is yours.** The agent stores no world state of its own. An
-/// action's effects are predictions the planner used; what counts is the
+/// **The world is yours.** The agent keeps no model of the world: it
+/// remembers the states you showed it only to tell whether anything changed.
+/// An action's effects are predictions the planner used; what counts is the
 /// state you observe. An action is over when the world no longer needs it:
 /// each update the agent asks its plan where it stands
 /// (`GOAPPlan.resumeIndex`), so it moves on when an action's work shows up,
@@ -42,14 +43,21 @@
 /// Composite actions are not expanded: an agent over `GOAPTask` hands a
 /// `.subPlanner` step to you like any other action.
 public struct GOAPAgent<Action: GOAPAction>: Sendable {
+    /// The world state the agent's actions and goals are written against.
     public typealias State = Action.State
 
     // MARK: Configuration
 
     /// The planner every search runs on. Changing it makes the agent try
-    /// again goals it had given up on.
+    /// again goals it had given up on; assigning the value it already has
+    /// changes nothing.
     public var planner: GOAPPlanner<State> {
-        didSet { configVersion += 1; configChanged = true }
+        didSet {
+            guard planner.maxNodes != oldValue.maxNodes
+                || planner.trapsOnCostBelowMinimum != oldValue.trapsOnCostBelowMinimum else { return }
+            configVersion += 1
+            configChanged = true
+        }
     }
 
     /// Pacing of bans, retries and goal switches.
@@ -73,6 +81,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// The sum of every `elapsed` passed to `update`.
     public private(set) var time = 0
 
+    /// Whether the agent is running a plan, has nothing to do, or can do
+    /// nothing. `.idle` until the first `update`.
     public private(set) var status: GOAPAgentStatus = .idle
 
     /// The goal being pursued, or `nil` when idle or stuck.
@@ -104,6 +114,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     private var pendingReset = false
     private var pendingReconsider = false
     private var pendingReplan = false
+    private var goalsTouched = false
     private var configChanged = false
     private var configVersion = 0
     private var banVersion = 0
@@ -112,17 +123,23 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     private var attempts: [Attempt] = []
     private var bans: [GOAPActionBan] = []
     private var failureCounts: [String: Int] = [:]
+    /// The earliest time at which a search that was put off because of
+    /// `policy.retryInterval` may run. The update that reaches it looks at
+    /// the goals again even if nothing else has changed.
+    private var retryAt: Int?
 
-    /// The last search for a goal that did not end with the agent adopting
-    /// its plan, and what that search depended on.
+    /// The last search for a goal, and what that search depended on. While
+    /// the state, the configuration and the bans are what they were, it
+    /// answers for the goal without another search.
     private struct Attempt: Sendable {
         let goal: String
         let state: State
         let configVersion: Int
         let banVersion: Int
         let time: Int
-        /// The failed search, or `nil` when a plan was found but another
-        /// goal's was preferred.
+        /// The plan that was found. `nil` when the search failed.
+        let plan: GOAPPlan<Action>?
+        /// The failed search. `nil` when a plan was found.
         let failure: GOAPSearchReport<Action>?
     }
 
@@ -173,26 +190,43 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// only as much as the change calls for: a plan whose goal is still there
     /// (by name) carries on, checked against that goal's conditions as they
     /// are now. So it is fine to call this every frame with freshly computed
-    /// priorities.
+    /// priorities: plans already found are scored again with the new
+    /// priorities, without a search.
     ///
-    /// A goal the agent had found no plan for is not searched again just
-    /// because it was passed in again. If you change what a goal asks for
-    /// while keeping its name, call `reconsider()` as well.
+    /// Where `State.Conditions` is `Equatable` — it is for both built-in
+    /// states — a call that changes nothing costs nothing, and a goal whose
+    /// conditions changed under the same name is planned for afresh. For
+    /// other states the agent cannot tell whether conditions changed: the
+    /// next update re-reads which goals hold and whether the running plan
+    /// still reaches its goal, which takes no search, but a goal it had found
+    /// no plan for is not searched again just because it was passed in again.
+    /// Call `reconsider()` as well if you changed what such a goal asks for.
     public mutating func setGoals(_ newGoals: [GOAPGoal<State>]) {
+        replaceGoals(newGoals, rewritten: [])
+    }
+
+    /// Installs `newGoals`. `rewritten` names the goals known to ask for
+    /// something else than they did under the same name.
+    fileprivate mutating func replaceGoals(_ newGoals: [GOAPGoal<State>], rewritten: Set<String>) {
         let before = goals.map { Signature(name: $0.name, priority: $0.priority) }
         let after = newGoals.map { Signature(name: $0.name, priority: $0.priority) }
         goals = newGoals
+        goalsTouched = true
+
+        // What was found out about a goal that now asks for something else
+        // no longer answers for it.
+        if !rewritten.isEmpty { attempts.removeAll { rewritten.contains($0.goal) } }
         guard before != after else { return }
 
         configChanged = true
         let names = Set(after.map(\.name))
-        // Scores depend on priorities; a plan that lost may win now.
-        attempts.removeAll { !names.contains($0.goal) || $0.failure == nil }
+        attempts.removeAll { !names.contains($0.goal) }
         satisfiedGoals.formIntersection(names)
     }
 
     /// Replaces the actions. The next `update` plans again; if the new plan
     /// begins with the action already running, that action simply carries on.
+    /// While inertia holds the running action, the new plan waits for it.
     public mutating func setActions(_ actions: [Action]) {
         setActions(generatedBy: { _ in actions })
     }
@@ -210,7 +244,6 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         guard newStrategy != strategy else { return }
         strategy = newStrategy
         configChanged = true
-        attempts.removeAll { $0.failure == nil }
     }
 
     // MARK: Talking to the agent between updates
@@ -232,7 +265,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     }
 
     /// Asks the agent to look at every goal afresh on the next `update`,
-    /// including goals it had found no plan for.
+    /// including goals it had found no plan for. While a plan is running that
+    /// means the goals that could take over from it; the plan itself carries
+    /// on if none does.
     public mutating func reconsider() {
         pendingReconsider = true
         attempts.removeAll()
@@ -256,12 +291,15 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     ///     must not be negative.
     ///
     /// When the observed state and the configuration are what they were, an
-    /// update costs one state comparison and nothing is searched.
+    /// update costs one state comparison and nothing is searched, whether
+    /// the agent is running, idle or stuck. `elapsed` adds up to at most
+    /// `Int.max`, where `time` stays.
     @discardableResult
     public mutating func update(observing state: State, elapsed: Int = 1) -> GOAPAgentUpdate<Action> {
         precondition(elapsed >= 0, "GOAPAgent.update: elapsed must not be negative")
-        time += elapsed
+        time = time.addingUpTo(elapsed)
         let bansLifted = liftExpiredBans()
+        let goalBefore = currentGoal?.name
 
         let isFirst = lastObservation == nil
         let changed = isFirst || lastObservation != state
@@ -285,6 +323,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             bans.removeAll()
             failureCounts.removeAll()
             satisfiedGoals.removeAll()
+            retryAt = nil
             banVersion += 1
             need = .requested
         } else if pendingFailure, let running {
@@ -302,13 +341,17 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             refreshDiagnostics()
             return GOAPAgentUpdate(
                 ended: nil, started: nil, current: running, goal: currentGoal,
-                status: status, search: nil, isHeldByInertia: true
+                status: status, search: nil, isHeldByInertia: true, goalChanged: false
             )
         }
         let wasHeld = heldLastUpdate
         heldLastUpdate = false
+        // A search put off by `retryInterval` has come due.
+        let retryDue = retryAt.map { time >= $0 } ?? false
+        if retryDue { retryAt = nil }
         // Whether anything the decisions below depend on may have moved.
-        let evaluate = changed || configChanged || wasHeld || bansLifted || pendingReconsider
+        let evaluate = changed || configChanged || goalsTouched || wasHeld
+            || bansLifted || pendingReconsider || retryDue
 
         // 3. Which goals hold, and which have just stopped holding.
         var becameUnsatisfied = false
@@ -324,42 +367,41 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
         // 4. Follow the plan.
         if var following = follower {
-            if pendingReplan {
+            let goal = goals.first(where: { $0.name == currentGoal?.name })
+            if goal == nil, evaluate || pendingReplan {
+                // The goal this plan served is no longer among the goals.
+                endReason = .cancelled
+                mayContinue = true
+                follower = nil
+                currentGoal = nil
+                need = .configurationChanged
+            } else if pendingReplan {
                 endReason = .invalidated
                 mayContinue = true
                 follower = nil
                 need = .configurationChanged
-            } else if evaluate {
-                if let goal = goals.first(where: { $0.name == currentGoal?.name }) {
-                    currentGoal = goal
-                    following.goal = goal.conditions
-                    switch following.plan.resumeIndex(from: state, goal: following.goal) {
-                    case nil:
-                        endReason = .invalidated
-                        mayContinue = true
-                        follower = nil
-                        need = .planInvalidated
-                    case following.plan.count:
-                        endReason = .completed
-                        follower = nil
-                        currentGoal = nil
-                        need = .goalReached
-                    case let index?:
-                        if index > following.cursor {
-                            endReason = .completed
-                        } else if index < following.cursor {
-                            endReason = .invalidated
-                        }
-                        following.cursor = index
-                        follower = following
-                    }
-                } else {
-                    // The goal this plan served is no longer among the goals.
-                    endReason = .cancelled
+            } else if evaluate, let goal {
+                currentGoal = goal
+                following.goal = goal.conditions
+                switch following.plan.resumeIndex(from: state, goal: following.goal) {
+                case nil:
+                    endReason = .invalidated
                     mayContinue = true
                     follower = nil
+                    need = .planInvalidated
+                case following.plan.count:
+                    endReason = .completed
+                    follower = nil
                     currentGoal = nil
-                    need = .configurationChanged
+                    need = .goalReached
+                case let index?:
+                    if index > following.cursor {
+                        endReason = .completed
+                    } else if index < following.cursor {
+                        endReason = .invalidated
+                    }
+                    following.cursor = index
+                    follower = following
                 }
             }
         }
@@ -379,8 +421,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             reconsidered = diagnostics.searchCount != searchesBefore
         }
 
-        // 6. With no plan, choose a goal.
-        if follower == nil {
+        // 6. With no plan, choose a goal — unless nothing a choice depends on
+        // has moved since the last one came up empty.
+        if follower == nil, evaluate || need != nil {
             select(in: state)
         }
         if follower != nil { status = .running }
@@ -419,17 +462,21 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 trigger = .requested
             } else if configChanged {
                 trigger = .configurationChanged
+            } else if bansLifted && !changed {
+                trigger = .banLifted
             } else {
-                trigger = reconsidered ? .reconsidered : .retry
+                trigger = reconsidered && (changed || wasHeld) ? .reconsidered : .retry
             }
         }
+        if evaluate || need != nil { refreshDiagnostics() }
         pendingReconsider = false
         configChanged = false
-        refreshDiagnostics()
+        goalsTouched = false
 
         return GOAPAgentUpdate(
             ended: ended, started: started, current: next, goal: currentGoal,
-            status: status, search: trigger, isHeldByInertia: false
+            status: status, search: trigger, isHeldByInertia: false,
+            goalChanged: currentGoal?.name != goalBefore
         )
     }
 
@@ -453,41 +500,33 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     private mutating func select(in state: State) {
         let order = candidates()
         currentGoal = nil
-        guard !order.isEmpty else {
-            status = .idle
-            return
-        }
-        status = .stuck
 
         switch strategy {
         case .priority:
-            for goal in order where mayAttempt(goal.name, in: state, evenIfItLost: true) {
-                let report = search(for: goal, from: state)
-                if let plan = report.plan {
+            for goal in order {
+                if let plan = plan(for: goal, in: state, choosingAfresh: true) {
                     adopt(plan, for: goal, in: state)
                     return
                 }
-                remember(goal.name, in: state, failure: report)
             }
 
         case .maxUtility:
             // The first plan found leads whatever it scores: a goal of last
             // resort with priority `Int.min` scores no higher than `Int.min`.
             var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>, score: Int)?
-            for goal in order where mayAttempt(goal.name, in: state, evenIfItLost: true) {
-                let report = search(for: goal, from: state)
-                guard let plan = report.plan else {
-                    remember(goal.name, in: state, failure: report)
-                    continue
-                }
-                remember(goal.name, in: state, failure: nil)
+            for goal in order {
+                guard let plan = plan(for: goal, in: state, choosingAfresh: true) else { continue }
                 let score = goal.utility(afterPaying: plan.totalCost)
                 if best.map({ score > $0.score }) ?? true {
                     best = (goal, plan, score)
                 }
             }
-            if let best { adopt(best.plan, for: best.goal, in: state) }
+            if let best {
+                adopt(best.plan, for: best.goal, in: state)
+                return
+            }
         }
+        status = candidates().isEmpty ? .idle : .stuck
     }
 
     /// A goal that should take over from `current`, with its plan, or `nil`.
@@ -501,11 +540,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         switch strategy {
         case .priority:
             // Only a goal that matters strictly more can interrupt.
-            for goal in order where goal.priority > current.priority
-                && mayAttempt(goal.name, in: state, evenIfItLost: false) {
-                let report = search(for: goal, from: state)
-                if let plan = report.plan { return (goal, plan) }
-                remember(goal.name, in: state, failure: report)
+            for goal in order where goal.priority > current.priority {
+                if let plan = plan(for: goal, in: state, choosingAfresh: false) { return (goal, plan) }
             }
             return nil
 
@@ -516,16 +552,10 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>)?
             // What a challenger has to beat. Like the scores it is compared
             // with, it stays inside `Int` whatever the priority and margin.
-            let (bar, pastTheTop) = current.utility(afterPaying: remaining)
-                .addingReportingOverflow(Swift.max(0, policy.utilitySwitchMargin))
-            var bestScore = pastTheTop ? Int.max : bar
-            for goal in order where mayAttempt(goal.name, in: state, evenIfItLost: false) {
-                let report = search(for: goal, from: state)
-                guard let plan = report.plan else {
-                    remember(goal.name, in: state, failure: report)
-                    continue
-                }
-                remember(goal.name, in: state, failure: nil)
+            var bestScore = current.utility(afterPaying: remaining)
+                .addingUpTo(Swift.max(0, policy.utilitySwitchMargin))
+            for goal in order {
+                guard let plan = plan(for: goal, in: state, choosingAfresh: false) else { continue }
                 let score = goal.utility(afterPaying: plan.totalCost)
                 if score > bestScore {
                     bestScore = score
@@ -538,7 +568,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
     private mutating func adopt(_ plan: GOAPPlan<Action>, for goal: GOAPGoal<State>, in state: State) {
         // A plan made from `state` normally resumes at 0; this skips leading
-        // steps the world turns out not to need.
+        // steps the world turns out not to need. The plan is never empty:
+        // `plan(for:in:choosingAfresh:)` hands out none for a goal that holds.
         let start = plan.resumeIndex(from: state, goal: goal.conditions) ?? 0
         follower = PlanFollower(
             plan: plan,
@@ -547,10 +578,59 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         )
         currentGoal = goal
         status = .running
-        attempts.removeAll { $0.goal == goal.name }
     }
 
     // MARK: Searching, and remembering searches
+
+    /// A plan for `goal` from `state`, or `nil` when there is none or it is
+    /// too soon to look.
+    ///
+    /// While the state, the actions, the planner and the bans are what they
+    /// were at the last search for this goal, that search still answers: its
+    /// plan is handed out again, or its failure stands, and nothing is
+    /// searched. New actions, a new planner or a change of bans can change
+    /// the answer outright and are worth a search at once. A state that
+    /// merely moved, perhaps for reasons that have nothing to do with this
+    /// goal, is worth one no more often than `policy.retryInterval` — except
+    /// that a goal which had a plan is looked at straight away when a goal is
+    /// being chosen from scratch (`choosingAfresh`).
+    private mutating func plan(
+        for goal: GOAPGoal<State>,
+        in state: State,
+        choosingAfresh: Bool
+    ) -> GOAPPlan<Action>? {
+        if let attempt = attempts.first(where: { $0.goal == goal.name }),
+           attempt.configVersion == configVersion, attempt.banVersion == banVersion {
+            if attempt.state == state {
+                guard let plan = attempt.plan else { return nil }
+                // Hand the plan out again only if it still answers for the
+                // goal: the goal may have been given other conditions in a
+                // way the agent had no means of noticing.
+                if plan.resumeIndex(from: state, goal: goal.conditions) != nil { return plan }
+            } else if !(choosingAfresh && attempt.plan != nil) {
+                let due = attempt.time.addingUpTo(Swift.max(0, policy.retryInterval))
+                if time < due {
+                    // Not yet; come back to it when the time is up, whether
+                    // or not the world moves again before then.
+                    retryAt = Swift.min(retryAt ?? due, due)
+                    return nil
+                }
+            }
+        }
+
+        let report = search(for: goal, from: state)
+        attempts.removeAll { $0.goal == goal.name }
+        if let plan = report.plan, plan.isEmpty {
+            // The goal holds already: there is nothing to pursue.
+            satisfiedGoals.insert(goal.name)
+            return nil
+        }
+        attempts.append(Attempt(
+            goal: goal.name, state: state, configVersion: configVersion, banVersion: banVersion,
+            time: time, plan: report.plan, failure: report.plan == nil ? report : nil
+        ))
+        return report.plan
+    }
 
     private mutating func search(
         for goal: GOAPGoal<State>,
@@ -571,30 +651,6 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         return report
     }
 
-    /// Whether a search for the goal named `name` is worth running now.
-    private func mayAttempt(_ name: String, in state: State, evenIfItLost: Bool) -> Bool {
-        guard let attempt = attempts.first(where: { $0.goal == name }) else { return true }
-        // A goal that had a plan and lost on score is always worth another
-        // look when a goal is being chosen from scratch.
-        if evenIfItLost && attempt.failure == nil { return true }
-        // New actions, a new planner or a lifted ban can change the answer
-        // outright, so they are worth a search at once.
-        if attempt.configVersion != configVersion || attempt.banVersion != banVersion { return true }
-        // The same question gets the same answer.
-        if attempt.state == state { return false }
-        // The world moved, perhaps for reasons that have nothing to do with
-        // this goal: try again, but not more often than the policy allows.
-        return time - attempt.time >= policy.retryInterval
-    }
-
-    private mutating func remember(_ name: String, in state: State, failure: GOAPSearchReport<Action>?) {
-        attempts.removeAll { $0.goal == name }
-        attempts.append(Attempt(
-            goal: name, state: state, configVersion: configVersion,
-            banVersion: banVersion, time: time, failure: failure
-        ))
-    }
-
     // MARK: Bans
 
     private mutating func ban(_ name: String) {
@@ -611,7 +667,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         guard cooldown > 0 else { return }
 
         bans.removeAll { $0.name == name }
-        bans.append(GOAPActionBan(name: name, until: time + cooldown, consecutiveFailures: failures))
+        bans.append(GOAPActionBan(
+            name: name, until: time.addingUpTo(cooldown), consecutiveFailures: failures
+        ))
         banVersion += 1
     }
 
@@ -660,6 +718,38 @@ extension GOAPAgent: CustomStringConvertible {
             text += "; banned: " + diagnostics.bannedActions.map(\.name).joined(separator: ", ")
         }
         return text
+    }
+}
+
+extension GOAPAgent where Action.State.Conditions: Equatable {
+    /// Replaces the goals, noticing what changed. A call with the goals the
+    /// agent already has does nothing at all; a goal whose conditions differ
+    /// from those it had under the same name is planned for afresh on the
+    /// next `update`. See the general `setGoals(_:)` for the rest.
+    public mutating func setGoals(_ newGoals: [GOAPGoal<State>]) {
+        let unchanged = goals.count == newGoals.count && zip(goals, newGoals).allSatisfy {
+            $0.name == $1.name && $0.priority == $1.priority && $0.conditions == $1.conditions
+        }
+        guard !unchanged else { return }
+
+        var known: [String: State.Conditions] = [:]
+        for goal in goals where known[goal.name] == nil { known[goal.name] = goal.conditions }
+        var rewritten: Set<String> = []
+        for goal in newGoals {
+            if let conditions = known[goal.name], conditions != goal.conditions {
+                rewritten.insert(goal.name)
+            }
+        }
+        replaceGoals(newGoals, rewritten: rewritten)
+    }
+}
+
+private extension Int {
+    /// `self + amount` for an `amount` that is not negative, held at
+    /// `Int.max` where the sum would pass it.
+    func addingUpTo(_ amount: Int) -> Int {
+        let (sum, overflowed) = addingReportingOverflow(amount)
+        return overflowed ? .max : sum
     }
 }
 

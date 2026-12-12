@@ -42,7 +42,7 @@ final class Sentry {
 
 ## The world is yours
 
-The agent stores no world state. An action's effects are predictions the planner used to find a route; what counts is the state you observe and pass in. That state has to hold every fact the actions' effects touch, exactly as a state you plan from does.
+The agent keeps no model of the world. It remembers the last state you showed it, to tell whether anything changed, and the states its searches started from, so as not to repeat them — but it never applies an effect to them. An action's effects are predictions the planner used to find a route; what counts is the state you observe and pass in. That state has to hold every fact the actions' effects touch, exactly as a state you plan from does.
 
 An action is over when the world no longer needs it. Each update the agent asks its plan where it stands — `GOAPPlan.resumeIndex(from:goal:)` — which is the latest point from which the rest of the plan, carried out from the observed state, still reaches the goal. So the agent
 
@@ -59,7 +59,9 @@ An action is over when the world no longer needs it. Each update the agent asks 
 - `.failed` — you reported it.
 - `.cancelled` — you reset the agent, or removed the goal the action served.
 
-When a new plan begins with the action that is already running, nothing is ended and nothing is started: the agent does not make you restart an animation because a search ran.
+When a new plan begins with the action that is already running, nothing is ended and nothing is started: the agent does not make you restart an animation because a search ran. That holds when the plan was replaced because it stopped fitting, because you changed the actions, or because another goal took over. A reported failure and a reset always end the action, even if the next plan starts with it again.
+
+So a goal can change with no action event at all. ``GOAPAgentUpdate/goalChanged`` says when ``GOAPAgentUpdate/goal`` is a different goal than before the update; watch it, not `ended`, if you show what the agent is after.
 
 If an effect cannot be observed, keep it as a fact in your own state — "I have told the squad" — and set it when the action is done. That fact is the agent's memory.
 
@@ -71,7 +73,7 @@ Sometimes an action cannot be carried out and the world looks no different for i
 agent.reportFailure(of: action)
 ```
 
-The next update ends the action with `.failed`, leaves it out of the agent's plans for ``GOAPAgentPolicy/failureCooldown``, and plans again — so the agent does not plan straight back into what just failed. Each failure in a row doubles the time; completing the action forgives it.
+The next update ends the action with `.failed`, leaves it out of the agent's plans for ``GOAPAgentPolicy/failureCooldown``, and plans again — so the agent does not plan straight back into what just failed. Each failure in a row doubles the time, up to ``GOAPAgentPolicy/maxFailureCooldown``; completing the action forgives it. A cooldown of `Int.max` bans the action for good, and one of 0 turns banning off.
 
 The ban is a safety net. The better fix is to make the failure a fact ("door is locked") that an action's preconditions mention: then the planner reasons about it instead of waiting it out.
 
@@ -79,15 +81,24 @@ The ban is a safety net. The better fix is to make the failure a fact ("door is 
 
 Goals are conditions to keep true. A goal that already holds is never pursued; the agent works on the best unsatisfied goal it can plan for — by priority, or by `priority - cost` under ``GoalSelectionStrategy/maxUtility`` — and is ``GOAPAgentStatus/idle`` when every goal holds.
 
-While a plan is running, the choice is looked at again whenever the observed world changes. Under `.priority`, a goal that matters strictly more takes over as soon as it has a plan; a goal of equal or lower priority never interrupts. Under `.maxUtility`, the running goal is worth its priority less what is *left* of its plan, and another goal takes over when it scores higher by more than ``GOAPAgentPolicy/utilitySwitchMargin``.
+While a plan is running, the choice is looked at again whenever the observed world changes. Under `.priority`, a goal that matters strictly more takes over once a search finds it a plan; a goal of equal or lower priority never interrupts. Under `.maxUtility`, the running goal is worth its priority less what is *left* of its plan, and another goal takes over when it scores higher by more than ``GOAPAgentPolicy/utilitySwitchMargin``.
 
-Priorities can depend on the world. Call ``GOAPAgent/setGoals(_:)`` as often as you like — every frame is fine. A goal is identified by its name, and a plan whose goal is still there simply carries on.
+Priorities can depend on the world. Call `setGoals(_:)` as often as you like — every frame is fine. A goal is identified by its name, and a plan whose goal is still there simply carries on. Plans the agent has already found are scored again with the new priorities; no search runs because a priority moved.
+
+A goal's conditions can change under its name too. For the built-in states, whose conditions can be compared, the agent notices and plans for the goal afresh. For a state of your own with conditions that are not `Equatable`, it re-reads which goals hold and whether the running plan still reaches its goal, but a goal it found no plan for stays that way until the world changes; call ``GOAPAgent/reconsider()`` after rewriting one.
 
 ## Not searching more than necessary
 
-When the observed state and the configuration are what they were, an update costs one state comparison. A search runs only when the plan no longer fits, a goal is reached, an action fails, a goal that held stops holding, or something that might take over is worth trying.
+When the observed state and the configuration are what they were, an update costs one state comparison, whether the agent is running, idle or stuck. ``GOAPAgentUpdate/search`` says why a search ran when one did:
 
-A goal with no plan is not searched again until something it depends on changes: new actions, a new planner or a lifted ban cause a search at once; a changed world does too, but no more often than ``GOAPAgentPolicy/retryInterval``. Raise that interval if your state changes every frame for reasons most goals do not care about, such as a position.
+- the plan no longer fits, a goal was reached, or an action failed;
+- a goal that held stopped holding;
+- the world changed while a plan was running, and a goal that could take over was tried;
+- you changed the goals, the actions, the strategy or the planner, or called ``GOAPAgent/reconsider()`` or ``GOAPAgent/reset()``;
+- a ban ran out;
+- a search that had been put off came due.
+
+The agent remembers the last search for each goal together with what it depended on. While the state, the actions, the planner and the bans are what they were, that answer stands — a plan is handed out again, a failure is not retried — and nothing is searched. New actions, a new planner or a change of bans cause a search at once. A world that merely moved does too, but for one goal no more often than ``GOAPAgentPolicy/retryInterval``; a search put off that way runs when the interval is up, whether or not the world moves again. Raise the interval if your state changes every frame for reasons most goals do not care about, such as a position.
 
 ## Time and inertia
 
@@ -97,7 +108,7 @@ There is no clock. `update` adds the `elapsed` you pass — 1 by default, so "pe
 
 ## When the agent is stuck
 
-``GOAPAgentStatus/stuck`` means some goal does not hold and none of them has a plan. ``GOAPAgent/diagnostics`` keeps the search report for each:
+``GOAPAgentStatus/stuck`` means some goal does not hold and none of them has a plan. ``GOAPAgent/diagnostics`` keeps the report of the failed search for each goal that was tried:
 
 ```swift
 if update.status == .stuck {
@@ -107,7 +118,7 @@ if update.status == .stuck {
 }
 ```
 
-The ``GOAPSearchReport`` tells an unreachable goal from a search cut short by `maxNodes`, shows how near the actions get, and lists the actions that never applied. `print(agent)` gives a one-line account of what the agent is doing.
+The ``GOAPSearchReport`` tells an unreachable goal from a search cut short by `maxNodes`, shows how near the actions get, and lists the actions that never applied. Under `.priority` a goal below the one the agent settled on is never searched, so it is not listed. `print(agent)` gives a one-line account of what the agent is doing, and `print(update)` one of what an update decided.
 
 ## Names
 

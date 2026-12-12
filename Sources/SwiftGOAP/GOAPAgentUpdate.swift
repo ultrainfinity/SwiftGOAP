@@ -27,7 +27,9 @@ public enum GOAPActionEndReason: Equatable, Sendable {
 
 /// The action an update ended, and why.
 public struct GOAPActionEnd<Action: GOAPAction>: Sendable {
+    /// The action that is over.
     public let action: Action
+    /// Why it is over.
     public let reason: GOAPActionEndReason
 }
 
@@ -48,8 +50,12 @@ public enum GOAPSearchTrigger: Equatable, Sendable {
     case reconsidered
     /// Goals, actions, strategy or planner were changed.
     case configurationChanged
-    /// A goal that had no plan was tried again.
+    /// A goal whose last search was put off or came up empty was tried again
+    /// after `GOAPAgentPolicy.retryInterval`.
     case retry
+    /// A ban on a failed action ran out, in a world that had not changed, and
+    /// goals the action could serve were tried again.
+    case banLifted
     /// `reconsider()` or `reset()` asked for it.
     case requested
 }
@@ -66,12 +72,40 @@ public struct GOAPAgentUpdate<Action: GOAPAction>: Sendable {
     public let current: Action?
     /// The goal `current` serves.
     public let goal: GOAPGoal<Action.State>?
+    /// What the agent is doing after this update.
     public let status: GOAPAgentStatus
     /// Why a search ran during this update, or `nil` if none did.
     public let search: GOAPSearchTrigger?
     /// `current` is inside its inertia window: this update changed nothing,
     /// whatever the observed state said.
     public let isHeldByInertia: Bool
+    /// Whether `goal` is a different goal (by name) than before this update,
+    /// counting to and from none. A goal can change without any action
+    /// ending or starting: when the plan for the new goal begins with the
+    /// action already running, that action simply carries on.
+    public let goalChanged: Bool
+}
+
+extension GOAPAgentUpdate: CustomStringConvertible {
+    /// The update on one line, meant for logs: what ended, what started,
+    /// what is running and for which goal.
+    public var description: String {
+        var parts: [String] = []
+        if let ended { parts.append("ended \(ended.action.name) (\(ended.reason))") }
+        if let started { parts.append("started \(started.name)") }
+        switch status {
+        case .running:
+            parts.append("running \(current?.name ?? "?") for '\(goal?.name ?? "?")'")
+        case .idle:
+            parts.append("idle")
+        case .stuck:
+            parts.append("stuck")
+        }
+        if goalChanged { parts.append("goal changed") }
+        if isHeldByInertia { parts.append("held by inertia") }
+        if let search { parts.append("searched (\(search))") }
+        return parts.joined(separator: "; ")
+    }
 }
 
 /// How a `GOAPAgent` paces itself. Every duration is in the time units the
@@ -81,7 +115,9 @@ public struct GOAPAgentPolicy: Equatable, Sendable {
     /// failed. Each failure in a row doubles it, up to `maxFailureCooldown`;
     /// the count starts over once the action completes. 0 turns banning off.
     public var failureCooldown: Int
-    /// The longest a failed action stays unavailable.
+    /// The longest a failed action stays unavailable. `Int.max` lets the
+    /// doubling run on for good; 0 turns banning off, like a
+    /// `failureCooldown` of 0.
     public var maxFailureCooldown: Int
     /// The least time between two searches for the same goal when the earlier
     /// one found no plan (or, under `.maxUtility`, a plan that lost). A goal
@@ -93,6 +129,7 @@ public struct GOAPAgentPolicy: Equatable, Sendable {
     /// nearly equal worth from taking turns.
     public var utilitySwitchMargin: Int
 
+    /// Creates a policy. Negative values count as 0.
     public init(
         failureCooldown: Int = 30,
         maxFailureCooldown: Int = 960,

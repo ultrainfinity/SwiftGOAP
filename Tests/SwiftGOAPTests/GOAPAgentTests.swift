@@ -496,7 +496,7 @@ final class GOAPAgentTests: XCTestCase {
 
         let retried = agent.update(observing: world(), elapsed: 20)                     // t=32
         XCTAssertEqual(events(retried), ["+pickupGun"])
-        XCTAssertEqual(retried.search, .retry)
+        XCTAssertEqual(retried.search, .banLifted)
         XCTAssertEqual(agent.diagnostics.bannedActions, [])
         XCTAssertEqual(agent.diagnostics.unplannableGoals.map(\.goal), [])
     }
@@ -991,18 +991,20 @@ final class GOAPAgentTests: XCTestCase {
         XCTAssertEqual(update.search, .configurationChanged)
     }
 
-    func testChangedConditionsUnderTheSameNameTakeEffectAfterReconsider() {
+    func testChangedConditionsUnderTheSameNameTakeEffectAtTheNextUpdate() {
         var agent = Agent(goals: [patrol], actions: [walk, eat])
         agent.update(observing: guardWorld(fed: false))
         XCTAssertEqual(agent.currentAction?.name, "walkToPost")
 
-        // "patrol" now means being fed. Same name, same priority.
-        agent.setGoals([GOAPGoal(name: "patrol", conditions: BooleanWorldState.facts([(0, true)]), priority: 1)])
-        XCTAssertEqual(events(agent.update(observing: guardWorld(fed: false))), [])
-
-        agent.reconsider()
+        // "patrol" now means being fed. Same name, same priority, same world.
+        let fed = BooleanWorldState.facts([(0, true)])
+        agent.setGoals([GOAPGoal(name: "patrol", conditions: fed, priority: 1)])
         let update = agent.update(observing: guardWorld(fed: false))
+
         XCTAssertEqual(events(update), ["-walkToPost:invalidated", "+eat"])
+        XCTAssertEqual(update.search, .planInvalidated)
+        XCTAssertEqual(agent.currentGoal?.conditions, fed)
+        XCTAssertFalse(update.goalChanged, "the goal is still the one called patrol")
     }
 
     func testNewActionsThatKeepTheRunningActionDoNotRestartIt() {
