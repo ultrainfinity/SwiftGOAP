@@ -354,7 +354,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         goal: State.Conditions,
         tasks: [GOAPTask<Primitive>],
         maxDepth: Int = 16,
-        recovery: GOAPHierarchyRecovery = .none
+        recovery: GOAPHierarchyRecovery = .none,
+        cache: GOAPSubPlanCache<Primitive>? = nil
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
         planHierarchically(
@@ -362,7 +363,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             goal: goal,
             tasksFor: { _ in tasks },
             maxDepth: maxDepth,
-            recovery: recovery
+            recovery: recovery,
+            cache: cache
         )
     }
 
@@ -373,12 +375,17 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// The closure is invoked on every node expansion of the top-level search
     /// and must return the same tasks, in the same order, each time it is
     /// asked about the same state.
+    ///
+    /// With a `cache`, sub-planners are expanded from cached sub-plans where
+    /// the cache holds one for an equivalent state — see `GOAPSubPlanCache`.
+    /// The top level itself is always searched.
     public func planHierarchically<Primitive: GOAPAction>(
         from start: State,
         goal: State.Conditions,
         tasksFor: (State) -> [GOAPTask<Primitive>],
         maxDepth: Int = 16,
-        recovery: GOAPHierarchyRecovery = .none
+        recovery: GOAPHierarchyRecovery = .none,
+        cache: GOAPSubPlanCache<Primitive>? = nil
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
         planLevel(
@@ -388,8 +395,50 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             owner: nil,
             depth: 0,
             maxDepth: maxDepth,
-            recovery: recovery
+            recovery: recovery,
+            cache: cache
         )
+    }
+
+    /// Expands `subPlanner` from `state` as a level at `depth`, through
+    /// `cache` when there is one.
+    func expand<Primitive: GOAPAction>(
+        _ subPlanner: GOAPSubPlanner<Primitive>,
+        from state: State,
+        depth: Int,
+        maxDepth: Int,
+        recovery: GOAPHierarchyRecovery,
+        cache: GOAPSubPlanCache<Primitive>?
+    ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
+    where Primitive.State == State {
+        if depth > maxDepth {
+            return .failure(.depthExceeded(subPlanner: subPlanner.name))
+        }
+        let search = {
+            planLevel(
+                from: state,
+                goal: subPlanner.subGoal(from: state),
+                tasksFor: { subPlanner.subActions(in: $0) },
+                owner: subPlanner.name,
+                depth: depth,
+                maxDepth: maxDepth,
+                recovery: recovery,
+                cache: cache
+            )
+        }
+        guard let cache else { return search() }
+        let key = cache.key(
+            for: subPlanner.name,
+            state: state,
+            depth: depth,
+            maxDepth: maxDepth,
+            maxNodes: maxNodes,
+            attempts: recovery.attempts
+        )
+        if let hit = cache.lookup(key, depth: depth, from: state) { return hit }
+        let result = search()
+        cache.store(key, result, depth: depth)
+        return result
     }
 
     /// Picks one goal from `goals` and returns it with a fully expanded plan
@@ -410,7 +459,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         tasks: [GOAPTask<Primitive>],
         selectingBy strategy: GoalSelectionStrategy = .priority,
         maxDepth: Int = 16,
-        recovery: GOAPHierarchyRecovery = .none
+        recovery: GOAPHierarchyRecovery = .none,
+        cache: GOAPSubPlanCache<Primitive>? = nil
     ) -> Result<(goal: GOAPGoal<State>, plan: GOAPHierarchicalPlan<Primitive>), GOAPHierarchyError>
     where Primitive.State == State {
         var best: (goal: GOAPGoal<State>, plan: GOAPHierarchicalPlan<Primitive>)? = nil
@@ -423,7 +473,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 goal: goal.conditions,
                 tasks: tasks,
                 maxDepth: maxDepth,
-                recovery: recovery
+                recovery: recovery,
+                cache: cache
             )
             switch result {
             case .success(let plan):
@@ -455,7 +506,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         owner: String?,
         depth: Int,
         maxDepth: Int,
-        recovery: GOAPHierarchyRecovery
+        recovery: GOAPHierarchyRecovery,
+        cache: GOAPSubPlanCache<Primitive>?
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
         // Sub-planners that failed to expand, by the state they failed in.
@@ -543,20 +595,14 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                     cursor += 1
                     continue
                 case .subPlanner(let subPlanner):
-                    let expansion: Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
-                    if depth + 1 > maxDepth {
-                        expansion = .failure(.depthExceeded(subPlanner: subPlanner.name))
-                    } else {
-                        expansion = planLevel(
-                            from: actual,
-                            goal: subPlanner.subGoal(from: actual),
-                            tasksFor: { subPlanner.subActions(in: $0) },
-                            owner: subPlanner.name,
-                            depth: depth + 1,
-                            maxDepth: maxDepth,
-                            recovery: recovery
-                        )
-                    }
+                    let expansion = expand(
+                        subPlanner,
+                        from: actual,
+                        depth: depth + 1,
+                        maxDepth: maxDepth,
+                        recovery: recovery,
+                        cache: cache
+                    )
                     switch expansion {
                     case .success(let subPlan):
                         actual = subPlan.states[subPlan.states.count - 1]
