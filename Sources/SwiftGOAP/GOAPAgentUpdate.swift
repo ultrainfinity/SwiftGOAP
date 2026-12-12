@@ -123,11 +123,12 @@ public struct GOAPAgentPolicy: Equatable, Sendable {
     /// observed state has changed in between. A search that found no plan is
     /// not repeated sooner. A plan that was found goes on standing for its
     /// goal that long, as far as it still fits the state — which is enough to
-    /// tell whether the goal should take over; a goal that does is planned
-    /// for afresh before its plan is adopted, and a plan that no longer fits
-    /// is looked for again at once. A goal is never searched again while the
-    /// observed state, the configuration and the set of banned actions are
-    /// all what they were.
+    /// tell whether the goal should take over; a goal that leads on such a
+    /// plan is planned for afresh and judged again before it takes over. A
+    /// plan that no longer fits says nothing, and its goal waits like one
+    /// without a plan, unless the goals or the strategy changed too. A goal
+    /// is never searched again while the observed state, the configuration
+    /// and the set of banned actions are all what they were.
     public var retryInterval: Int
     /// Under `.maxUtility`, by how much another goal's score has to exceed
     /// the running goal's before the agent switches. Keeps two goals of

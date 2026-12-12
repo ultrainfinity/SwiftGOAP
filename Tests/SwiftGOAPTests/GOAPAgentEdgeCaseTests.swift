@@ -201,6 +201,97 @@ final class GOAPAgentEdgeCaseTests: XCTestCase {
         XCTAssertEqual(update.search, .requested)
     }
 
+    func testRunningGoalRewrittenIntoOneThatHoldsEndsItsActionAsCompleted() {
+        let s1 = act("s1", needs: [(0, false)], gives: [(0, true)])
+        let s2 = act("s2", needs: [(0, true)], gives: [(1, true)])
+        var agent = Agent(goals: [goal("G", [(1, true)])], actions: [s1, s2])
+        let world = w([(0, false), (1, false), (2, true)])
+        agent.update(observing: world)
+
+        agent.setGoals([goal("G", [(2, true)])])
+        let update = agent.update(observing: world)
+
+        XCTAssertEqual(events(update), ["-s1:completed"])
+        XCTAssertEqual(update.status, .idle)
+    }
+
+    func testRunningGoalTakenAwayAndPutBackRewrittenIsPlannedAfresh() {
+        // Two calls between updates: the goal is compared with what it asked
+        // for when its plan was made, not with the list in between.
+        let long1 = act("long1", cost: 50, needs: [(0, false)], gives: [(0, true)])
+        let long2 = act("long2", cost: 50, needs: [(0, true)], gives: [(1, true), (2, true)])
+        let cheap = act("cheap", cost: 1, needs: [(2, false)], gives: [(2, true)])
+        let other = goal("H", [(3, true)])
+        var agent = Agent(goals: [goal("G", [(1, true)]), other], actions: [long1, long2, cheap])
+        let world = w([(0, false), (1, false), (2, false)])
+        agent.update(observing: world)
+        XCTAssertEqual(agent.plan?.actions.map(\.name), ["long1", "long2"])
+
+        agent.setGoals([other])
+        agent.setGoals([goal("G", [(2, true)]), other])
+        XCTAssertEqual(events(agent.update(observing: world)), ["-long1:invalidated", "+cheap"])
+
+        // Taken away and put back as it was: the plan simply carries on.
+        var same = Agent(goals: [goal("G", [(1, true)]), other], actions: [long1, long2, cheap])
+        same.update(observing: world)
+        same.setGoals([other])
+        same.setGoals([goal("G", [(1, true)]), other])
+        XCTAssertEqual(events(same.update(observing: world)), [])
+        XCTAssertEqual(same.plan?.actions.map(\.name), ["long1", "long2"])
+    }
+
+    func testGoalsThatShareANameAreNotTakenForRewrittenOnEveryCall() {
+        // Names are meant to be distinct, but a slip must not cost a search
+        // on every frame.
+        let first = act("first", needs: [(0, false)], gives: [(0, true)])
+        let second = act("second", needs: [(1, false)], gives: [(1, true)])
+        let goals = [goal("A", [(0, true)], priority: 5), goal("A", [(1, true)], priority: 1)]
+        var agent = Agent(goals: goals, actions: [first, second])
+        let world = w([(0, false), (1, false)])
+        agent.update(observing: world)
+        let searches = agent.diagnostics.searchCount
+
+        for _ in 0..<5 {
+            agent.setGoals(goals)
+            XCTAssertEqual(events(agent.update(observing: world)), [])
+        }
+        XCTAssertEqual(agent.diagnostics.searchCount, searches)
+    }
+
+    /// A state whose conditions compare, but not always to themselves.
+    private struct Gauge: WorldState {
+        struct Above: Sendable, Equatable { let threshold: Double }
+        var value: Double
+        static func == (lhs: Gauge, rhs: Gauge) -> Bool { lhs.value.bitPattern == rhs.value.bitPattern }
+        func hash(into hasher: inout Hasher) { hasher.combine(value.bitPattern) }
+        func satisfies(_ conditions: Above) -> Bool { value > conditions.threshold }
+        func applying(_ delta: Double) -> Gauge { Gauge(value: value + delta) }
+        func heuristicDistance(to conditions: Above) -> Int { satisfies(conditions) ? 0 : 1 }
+    }
+
+    func testConditionsThatDoNotEqualThemselvesAreNotTakenForRewritten() {
+        // A NaN threshold is never equal to itself, so comparing says
+        // nothing. Nothing is above NaN either: "odd" can never be reached,
+        // and the search that found that out must not be run again each time
+        // the same goals are passed in.
+        typealias Step = BasicAction<Gauge>
+        let raise = Step(name: "raise", preconditions: .init(threshold: -1), effects: 1)
+        func goals() -> [GOAPGoal<Gauge>] {
+            [GOAPGoal(name: "odd", conditions: .init(threshold: .nan), priority: 9),
+             GOAPGoal(name: "up", conditions: .init(threshold: 2), priority: 5)]
+        }
+        var agent = GOAPAgent(goals: goals(), actions: [raise], planner: GOAPPlanner(maxNodes: 40))
+        XCTAssertEqual(agent.update(observing: Gauge(value: 0)).goal?.name, "up")
+        let searches = agent.diagnostics.searchCount
+        XCTAssertEqual(searches, 2)
+
+        for _ in 0..<5 {
+            agent.setGoals(goals())
+            XCTAssertEqual(events(agent.update(observing: Gauge(value: 0))), [])
+        }
+        XCTAssertEqual(agent.diagnostics.searchCount, searches)
+    }
+
     func testSettingGoalsThatAreAlreadySetIsFree() {
         let calls = Comparisons()
         typealias Step = BasicAction<Watched>
@@ -423,6 +514,125 @@ final class GOAPAgentEdgeCaseTests: XCTestCase {
             XCTAssertEqual(events(update), ["-doA:preempted", "+shortcut"], "\(strategy)")
             XCTAssertEqual(agent.plan?.totalCost, 1, "\(strategy)")
         }
+    }
+
+    func testChallengerWhosePlanKeepsBreakingIsNotSearchedOnEveryUpdate() {
+        // B's plan depends on the fact that flips every update, so what is
+        // remembered of it never fits. The retry interval still holds.
+        // Facts: 0=aDone, 1=bDone, 2=tick, 4=ready
+        let prepOff = act("prepOff", needs: [(4, false), (2, false)], gives: [(4, true)])
+        let prepOn = act("prepOn", needs: [(4, false), (2, true)], gives: [(4, true)])
+        let finish = act("finish", needs: [(4, true)], gives: [(1, true)])
+        func world(_ tick: Bool) -> World { w([(0, false), (1, false), (2, tick), (4, false)]) }
+        var agent = Agent(
+            goals: aAndB(a: 100, b: 20), actions: [doA, prepOff, prepOn, finish], strategy: .maxUtility,
+            policy: GOAPAgentPolicy(retryInterval: 50)
+        )
+        agent.update(observing: world(false))                                                           // t=1
+        let searches = agent.diagnostics.searchCount
+
+        for time in 2...50 { XCTAssertNil(agent.update(observing: world(time % 2 == 0)).search, "t=\(time)") }
+        XCTAssertEqual(agent.diagnostics.searchCount, searches)
+
+        agent.update(observing: world(true))                                                            // t=51
+        XCTAssertEqual(agent.diagnostics.searchCount, searches + 1)
+    }
+
+    func testGoalThatWinsOnAnOlderPlanButLosesOnAFreshOneDoesNotTakeOver() {
+        // The planner's heuristic can lead it to a dearer plan than the one
+        // remembered: here four single steps where "prep, big" would do. The
+        // goal is judged again by the plan it would really be given.
+        // Facts: 0=aDone, 1...4=B's facts, 5=prepped, 6=enabler, 7=tick
+        let prep = act("prep", needs: [(5, false)], gives: [(5, true)])
+        let big = act("big", needs: [(5, true)], gives: [(1, true), (2, true), (3, true), (4, true)])
+        let singles = (1...4).map { act("s\($0)", needs: [(6, true), ($0, false)], gives: [($0, true)]) }
+        func goals(b: Int) -> [GOAPGoal<World>] {
+            [goal("A", [(0, true)], priority: 9), goal("B", [(1, true), (2, true), (3, true), (4, true)], priority: b)]
+        }
+        func world(enabler: Bool, tick: Bool) -> World {
+            w((0...5).map { ($0, false) } + [(6, enabler), (7, tick)])
+        }
+        var agent = Agent(
+            goals: goals(b: 1), actions: [doA, prep, big] + singles, strategy: .maxUtility,
+            policy: GOAPAgentPolicy(retryInterval: 50)
+        )
+        XCTAssertEqual(agent.update(observing: world(enabler: false, tick: false)).goal?.name, "A")
+
+        // On the remembered plan B would score 11 - 2 = 9 against A's 8; on
+        // the plan a search gives it now, 11 - 4 = 7.
+        agent.setGoals(goals(b: 11))
+        for time in 2...6 {
+            let update = agent.update(observing: world(enabler: true, tick: time % 2 == 0))
+            XCTAssertEqual(events(update), [], "t=\(time)")
+            XCTAssertEqual(update.goal?.name, "A", "t=\(time)")
+        }
+    }
+
+    func testGoalWhoseFreshSearchFailsDoesNotTakeOverUnderEitherStrategy() {
+        // B has a plan from before; the search that would renew it runs out
+        // of nodes. Neither strategy adopts the old plan in its place, and
+        // the goal that keeps running is not reported as having no plan.
+        let prep = act("prep", needs: [(5, false)], gives: [(5, true)])
+        let big = act("big", needs: [(5, true)], gives: [(1, true), (2, true), (3, true), (4, true)])
+        let singles = (1...4).map { act("s\($0)", needs: [(6, true), ($0, false)], gives: [($0, true)]) }
+        func goals(b: Int) -> [GOAPGoal<World>] {
+            [goal("A", [(0, true)], priority: 9), goal("B", [(1, true), (2, true), (3, true), (4, true)], priority: b)]
+        }
+        func world(enabler: Bool) -> World { w((0...5).map { ($0, false) } + [(6, enabler)]) }
+
+        for strategy in [GoalSelectionStrategy.priority, .maxUtility] {
+            var agent = Agent(
+                goals: goals(b: 1), actions: [doA, prep, big] + singles, strategy: strategy,
+                planner: GOAPPlanner(maxNodes: 3), policy: GOAPAgentPolicy(retryInterval: 50)
+            )
+            agent.update(observing: world(enabler: false))
+            if strategy == .priority {
+                // Give B a remembered plan under .priority too: let it run once.
+                agent.setGoals(goals(b: 11))
+                agent.update(observing: world(enabler: false))
+                agent.setGoals(goals(b: 1))
+                agent.update(observing: world(enabler: false))
+            }
+            XCTAssertEqual(agent.currentGoal?.name, "A", "\(strategy)")
+
+            agent.setGoals(goals(b: 11))
+            let update = agent.update(observing: world(enabler: true))
+            XCTAssertEqual(update.goal?.name, "A", "\(strategy)")
+            XCTAssertEqual(events(update), [], "\(strategy)")
+            XCTAssertEqual(agent.diagnostics.unplannableGoals.map(\.goal), ["B"], "\(strategy)")
+        }
+    }
+
+    func testNothingIsOwedToAGoalOnceItHasBeenPlannedForAfresh() {
+        // B wins on a remembered plan and is planned for afresh. The wait
+        // that plan was under must not come due later in a world that has
+        // not moved.
+        typealias Step = BasicAction<Watched>
+        let calls = Comparisons()
+        func watched(_ tick: Bool) -> Watched { Watched(base: ticking(tick), calls: calls) }
+        let first = Step(name: "doA", preconditions: w([(0, false)]), effects: w([(0, true)]))
+        let second = Step(name: "doB", cost: 5, preconditions: w([(1, false)]), effects: w([(1, true)]))
+        func goals(b: Int) -> [GOAPGoal<Watched>] {
+            [GOAPGoal(name: "A", conditions: w([(0, true)]), priority: 100),
+             GOAPGoal(name: "B", conditions: w([(1, true)]), priority: b)]
+        }
+        var agent = GOAPAgent(
+            goals: goals(b: 20), actions: [first, second], strategy: .maxUtility,
+            policy: GOAPAgentPolicy(retryInterval: 10)
+        )
+        agent.update(observing: watched(false))                                                         // t=1
+        agent.setGoals(goals(b: 200))
+        XCTAssertEqual(agent.update(observing: watched(true)).goal?.name, "B")                          // t=2
+        let searches = agent.diagnostics.searchCount
+
+        for time in 3...20 {
+            calls.count = 0
+            calls.satisfies = 0
+            XCTAssertNil(agent.update(observing: watched(true)).search, "t=\(time)")
+            XCTAssertEqual(calls.count, 1, "t=\(time)")
+            XCTAssertEqual(calls.satisfies, 0, "t=\(time)")
+        }
+        XCTAssertEqual(agent.diagnostics.searchCount, searches)
     }
 
     // MARK: - A goal that changes without an action event

@@ -85,7 +85,7 @@ While a plan is running, the choice is looked at again whenever the observed wor
 
 Priorities can depend on the world. Call `setGoals(_:)` as often as you like — every frame is fine. A goal is identified by its name, and a plan whose goal is still there simply carries on. Plans the agent has already found are scored again with the new priorities; no search runs because a priority moved.
 
-A goal's conditions can change under its name too. For the built-in states, whose conditions can be compared, the agent notices and plans for the goal afresh. For a state of your own with conditions that are not `Equatable`, it re-reads which goals hold and whether the running plan still reaches its goal, but a goal it found no plan for stays that way until the world changes; call ``GOAPAgent/reconsider()`` after rewriting one.
+A goal's conditions can change under its name too. For the built-in states, whose conditions can be compared, the agent notices and plans for the goal afresh (keep NaN out of conditions: it never compares equal). For a state of your own with conditions that are not `Equatable`, it re-reads which goals hold and whether the running plan still reaches its goal, but a goal it found no plan for stays that way until the world changes; call ``GOAPAgent/reconsider()`` after rewriting one.
 
 ## Not searching more than necessary
 
@@ -100,7 +100,7 @@ When the observed state and the configuration are what they were, an update cost
 
 The agent remembers the last search for each goal together with what it depended on. While the state, the actions, the planner and the bans are what they were, that answer stands — a plan is handed out again, a failure is not retried — and nothing is searched. New actions, a new planner or a change of bans cause a search at once.
 
-A world that merely moved is treated more carefully, since it may have moved for reasons a goal does not care about. A search that found no plan is repeated no more often than ``GOAPAgentPolicy/retryInterval``. A plan that was found keeps standing for its goal for that long, as far as it still fits the world: that is enough to tell whether the goal should take over, and a goal that does is planned for afresh before its plan is adopted. A plan that no longer fits is looked for again at once. Whatever was put off runs when the interval is up, whether or not the world moves again. Raise the interval if your state changes every frame for reasons most goals do not care about, such as a position.
+A world that merely moved is treated more carefully, since it may have moved for reasons a goal does not care about. A search that found no plan is repeated no more often than ``GOAPAgentPolicy/retryInterval``. A plan that was found keeps standing for its goal for that long, as far as it still fits the world: that is enough to tell whether the goal should take over, and a goal that leads on such a plan is planned for afresh and judged again by the new plan before it does. A plan that no longer fits says nothing, and its goal waits like one without a plan — unless you changed the goals or the strategy in the same update, which may have made it the goal to pursue. Whatever was put off runs when the interval is up, whether or not the world moves again. Raise the interval if your state changes every frame for reasons most goals do not care about, such as a position.
 
 ## Time and inertia
 
