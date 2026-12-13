@@ -160,6 +160,64 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
         }
         return sum
     }
+
+    // The same on a `RichWorldState`. Building a member is not what is
+    // being timed and costs more than planning for one, so the members are
+    // made beforehand: every situation thirty-two times over, no two alike
+    // in the facts the tasks ignore.
+    let richPlanner = GOAPPlanner<RichWorldState<Flags48>>()
+    let richMembers = (0..<4096).map { RichSquad.member($0) }
+    let richTasks = RichSquad.tasks
+    let richGoal = RichSquad.goal
+    func richLength(_ result: Result<GOAPHierarchicalPlan<RichSquad.Step>, GOAPHierarchyError>) -> Int {
+        (try? result.get().flattened.count) ?? -1
+    }
+    let richAgrees: () -> String? = {
+        var cache = GOAPSubPlanCache<RichSquad.Step>(relevantFacts: RichSquad.relevant)
+        for (index, member) in richMembers.prefix(2_000).enumerated() {
+            let cached = richPlanner.planHierarchically(from: member, goal: richGoal, tasks: richTasks, recovery: recovering, cache: &cache)
+            let plain = richPlanner.planHierarchically(from: member, goal: richGoal, tasks: richTasks, recovery: recovering)
+            guard let found = try? cached.get().flattened, let expected = try? plain.get().flattened else {
+                return "member \(index) has no plan"
+            }
+            if found.actions.map(\.name) != expected.actions.map(\.name) || found.states != expected.states {
+                return "the cached plan for member \(index) differs from the uncached one"
+            }
+            // The same steps as the member's boolean twin takes.
+            let twin = planner.planHierarchically(from: Squad.member(index), goal: goal, tasks: tasks, recovery: recovering)
+            if (try? twin.get().flattened.actions.map(\.name)) != found.actions.map(\.name) {
+                return "member \(index) plans differently on the two representations"
+            }
+        }
+        if cache.statistics.rejections != 0 { return "\(cache.statistics.rejections) cached plans did not fit" }
+        return cache.statistics.hitRate > 0.8 ? nil : "hit rate \(cache.statistics.hitRate)"
+    }
+
+    registry.add("sub-plan cache", "plan for the next member", variant: "no cache, Rich", unit: "plan") { n in
+        var sum = 0
+        for i in 0..<n {
+            sum &+= richLength(richPlanner.planHierarchically(
+                from: richMembers[i & 4095], goal: richGoal, tasks: richTasks, recovery: recovering))
+        }
+        return sum
+    }
+
+    final class RichCached {
+        var cache = GOAPSubPlanCache<RichSquad.Step>(relevantFacts: RichSquad.relevant)
+        var next = 0
+    }
+    let richMasked = RichCached()
+    registry.add("sub-plan cache", "plan for the next member", variant: "cache keyed by relevant facts, Rich", unit: "plan",
+                 repeatable: false, check: richAgrees) { n in
+        var sum = 0
+        for _ in 0..<n {
+            sum &+= richLength(richPlanner.planHierarchically(
+                from: richMembers[richMasked.next & 4095], goal: richGoal, tasks: richTasks, recovery: recovering,
+                cache: &richMasked.cache))
+            richMasked.next &+= 1
+        }
+        return sum
+    }
 }
 
 // MARK: - Following a plan

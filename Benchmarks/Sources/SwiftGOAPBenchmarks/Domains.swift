@@ -41,6 +41,7 @@ struct Flags14: Flags { let rawValue: Int; static let count = 14; static let sch
 struct Flags16: Flags { let rawValue: Int; static let count = 16; static let schema = RichSchema<Flags16>() }
 struct Flags21: Flags { let rawValue: Int; static let count = 21; static let schema = RichSchema<Flags21>() }
 struct Flags40: Flags { let rawValue: Int; static let count = 40; static let schema = RichSchema<Flags40>() }
+struct Flags48: Flags { let rawValue: Int; static let count = 48; static let schema = RichSchema<Flags48>() }
 struct Flags64: Flags { let rawValue: Int; static let count = 64; static let schema = RichSchema<Flags64>() }
 struct Flags100: Flags { let rawValue: Int; static let count = 100; static let schema = RichSchema<Flags100>() }
 struct Flags200: Flags { let rawValue: Int; static let count = 200; static let schema = RichSchema<Flags200>() }
@@ -434,4 +435,62 @@ enum Squad {
         let unrelated = generator.next() & 0xFFFF_FFFF_0000
         return BooleanWorldState(bits: relevant | unrelated, mask: 0xFFFF_FFFF_FFFF)
     }
+}
+
+/// The squad's hierarchy over a `RichWorldState` of 48 flags: `Squad`,
+/// converted fact for fact, so that the two caches are asked the same thing.
+enum RichSquad {
+    typealias Step = Rich<Flags48>
+
+    /// The facts a boolean state knows, each turned into what the other
+    /// representation wants of it.
+    private static func facts<Value>(_ state: BooleanWorldState, _ make: (Bool) -> Value) -> [Flags48: Value] {
+        var result: [Flags48: Value] = [:]
+        var remaining = state.mask
+        while remaining != 0 {
+            let fact = remaining.trailingZeroBitCount
+            result[Flags48(rawValue: fact)] = make((state.bits >> UInt64(fact)) & 1 == 1)
+            remaining &= remaining - 1
+        }
+        return result
+    }
+
+    private static func task(_ task: GOAPTask<Flat>) -> GOAPTask<Step> {
+        switch task {
+        case .primitive(let action):
+            return .primitive(Step(
+                name: action.name, cost: action.cost,
+                preconditions: RichConditions(facts(action.preconditions) { .equals(.bool($0)) }),
+                effects: RichEffects(facts(action.effects) { .set(.bool($0)) })
+            ))
+        case .subPlanner(let planner):
+            return .subPlanner(subPlanner(planner))
+        }
+    }
+
+    /// `Squad`'s sub-planners have fixed children, the same in any state.
+    private static func subPlanner(_ planner: GOAPSubPlanner<Flat>) -> GOAPSubPlanner<Step> {
+        GOAPSubPlanner(
+            name: planner.name, cost: planner.cost,
+            preconditions: RichConditions(facts(planner.preconditions) { .equals(.bool($0)) }),
+            effects: RichEffects(facts(planner.effects) { .set(.bool($0)) }),
+            children: planner.subActions(in: BooleanWorldState()).map(task)
+        )
+    }
+
+    static let tasks: [GOAPTask<Step>] = Squad.tasks.map(task)
+    static let goal = RichConditions<Flags48>(facts(Squad.goal) { .equals(.bool($0)) })
+
+    static func member(_ index: Int) -> RichWorldState<Flags48> {
+        RichWorldState(facts(Squad.member(index)) { .bool($0) })
+    }
+
+    /// The facts each sub-planner's expansion can read or write.
+    static let relevant: [String: Set<Flags48>] = {
+        let samples = [RichWorldState<Flags48>(facts(BooleanWorldState(bits: 0, mask: 0xFFFF)) { .bool($0) })]
+        return [
+            "engage": GOAPSubPlanCache<Step>.relevantFacts(of: subPlanner(Squad.engage), sampleStates: samples),
+            "arm": GOAPSubPlanCache<Step>.relevantFacts(of: subPlanner(Squad.arm), sampleStates: samples),
+        ]
+    }()
 }
