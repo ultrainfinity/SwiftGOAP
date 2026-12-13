@@ -1,3 +1,11 @@
+/// `true` where `assert` is checked: a debug (`-Onone`) build. Read once.
+let assertionsAreEnabled: Bool = {
+    var enabled = false
+    // The closure runs only where assertions are evaluated.
+    assert({ enabled = true; return true }())
+    return enabled
+}()
+
 /// A goal-oriented planner that finds the cheapest action sequence taking a
 /// start state to a state satisfying a goal.
 ///
@@ -14,6 +22,13 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// Cap on the number of states expanded before the planner gives up. This
     /// prevents pathological search trees from running forever.
     public var maxNodes: Int
+
+    /// Whether a step that costs less than its action's `minimumCost` stops
+    /// the search with a precondition failure. On where assertions are — a
+    /// debug build — and off in a release build, where the search carries on
+    /// with the cost the step reported. Internal so the tests can see the
+    /// release behaviour from a debug build.
+    var trapsOnCostBelowMinimum = assertionsAreEnabled
 
     public init(maxNodes: Int = 10_000) {
         self.maxNodes = maxNodes
@@ -99,8 +114,12 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ///
     /// The counters and the closest-state bookkeeping cost a few integer
     /// operations per generated state, so they are always on. Telling actions
-    /// apart by name costs a set lookup per action per expansion and happens
-    /// only when `trackingActions` is set.
+    /// apart by name is the expensive part: every action offered in every
+    /// expanded state has its name read and hashed, once to note that it was
+    /// offered and again when it applies. On the benchmark problems that makes
+    /// `search` about a quarter slower than `plan`, and twice as slow in a
+    /// build where cross-module optimization has made everything else cheap,
+    /// so it happens only when `trackingActions` is set.
     private func runSearch<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -204,7 +223,13 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 // Two integer compares on the way through; the message is
                 // only built when a cost is actually out of bounds.
                 if stepCost < 0 || stepCost < action.minimumCost {
-                    preconditionFailure(Self.costViolation(of: action, cost: stepCost) ?? "")
+                    // A negative cost breaks the search itself, so it is
+                    // fatal everywhere. A cost below the declared bound does
+                    // not: the search stays sound with the cost as reported,
+                    // so only a debug build stops for it.
+                    if stepCost < 0 || trapsOnCostBelowMinimum {
+                        preconditionFailure(Self.costViolation(of: action, cost: stepCost) ?? "")
+                    }
                 }
 
                 let next = current.applying(action.effects)
@@ -259,10 +284,14 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ///   goal until the first success.
     /// - `.maxUtility`: return the goal maximising `priority - plan.totalCost`.
     ///   More expensive (up to one plan per goal), but lets a cheap
-    ///   low-priority goal win over an expensive high-priority one. A goal
-    ///   whose priority, less the smallest `minimumCost` among `actions`,
-    ///   cannot beat the best score so far is skipped without a search; the
-    ///   result is the same as planning for every goal.
+    ///   low-priority goal win over an expensive high-priority one. Among
+    ///   equal scores the goal listed first in `goals` wins. Goals are
+    ///   planned from the highest priority down, and one whose priority, less
+    ///   the smallest `minimumCost` among `actions`, cannot beat the best
+    ///   score so far is skipped without a search; the result is the same as
+    ///   planning for every goal, whatever order `goals` is in. Any `Int` is
+    ///   a valid priority: a score that would fall below `Int.min` stays
+    ///   there.
     public func plan<Action: GOAPAction>(
         from start: State,
         goals: [GOAPGoal<State>],
@@ -283,26 +312,45 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             // A plan for a goal that doesn't hold yet takes at least one
             // action, so it costs at least what the cheapest action must.
             let leastStep = Swift.max(0, actions.map(\.minimumCost).min() ?? 0)
-            var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>)? = nil
-            var bestScore: Int = .min
-            for goal in goals {
-                // The best this goal can score. A goal that can't beat the
-                // leader is not worth a search: only a strictly better score
-                // replaces the leader, so skipping it changes nothing.
-                if best != nil {
+
+            // Highest priority first. No goal scores above its priority, so
+            // the goals most likely to set a high bar are planned first and
+            // the rest have the most to be skipped against. The goal chosen
+            // does not depend on this order: among equal scores the one
+            // listed first in `goals` wins, and position settles it below.
+            let order = goals.indices.sorted {
+                goals[$0].priority != goals[$1].priority
+                    ? goals[$0].priority > goals[$1].priority
+                    : $0 < $1
+            }
+
+            var best: (index: Int, score: Int, plan: GOAPPlan<Action>)? = nil
+            for index in order {
+                let goal = goals[index]
+                if let leader = best {
+                    // Every goal still to come has a priority no higher than
+                    // this one's, and with it a score no higher.
+                    if goal.priority < leader.score { break }
+                    // The best this goal can score. One that cannot beat the
+                    // leader — or can only tie from further down the list —
+                    // is not worth a search: skipping it changes nothing.
                     let leastCost = leastStep > 0 && !start.satisfies(goal.conditions) ? leastStep : 0
-                    if goal.priority - leastCost <= bestScore { continue }
+                    let ceiling = goal.utility(afterPaying: leastCost)
+                    if ceiling < leader.score || (ceiling == leader.score && index > leader.index) {
+                        continue
+                    }
                 }
                 guard let plan = plan(from: start, goal: goal.conditions, actions: actions) else {
                     continue
                 }
-                let score = goal.priority - plan.totalCost
-                if score > bestScore {
-                    bestScore = score
-                    best = (goal, plan)
+                let score = goal.utility(afterPaying: plan.totalCost)
+                if let leader = best,
+                   score < leader.score || (score == leader.score && index > leader.index) {
+                    continue
                 }
+                best = (index, score, plan)
             }
-            return best
+            return best.map { (goals[$0.index], $0.plan) }
         }
     }
 
@@ -412,7 +460,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
         if depth > maxDepth {
-            return .failure(.depthExceeded(subPlanner: subPlanner.name))
+            return .failure(.depthExceeded(subPlanner: subPlanner.name, depth: depth))
         }
         let search = {
             planLevel(
@@ -464,7 +512,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ) -> Result<(goal: GOAPGoal<State>, plan: GOAPHierarchicalPlan<Primitive>), GOAPHierarchyError>
     where Primitive.State == State {
         var best: (goal: GOAPGoal<State>, plan: GOAPHierarchicalPlan<Primitive>)? = nil
-        var bestScore: Int = .min
+        var bestScore: Int? = nil
         var firstFailure: GOAPHierarchyError? = nil
 
         for goal in goals.sorted(by: { $0.priority > $1.priority }) {
@@ -482,8 +530,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 case .priority:
                     return .success((goal, plan))
                 case .maxUtility:
-                    let score = goal.priority - plan.flattened.totalCost
-                    if score > bestScore {
+                    let score = goal.utility(afterPaying: plan.flattened.totalCost)
+                    if bestScore.map({ score > $0 }) ?? true {
                         bestScore = score
                         best = (goal, plan)
                     }

@@ -117,7 +117,7 @@ Failure comes back as a ``GOAPHierarchyError``:
 - `.noPlan` — the top level has no route to the goal.
 - `.refinementFailed(subPlanner:depth:)` — no sub-plan exists for that sub-planner from the state it was expanded in; `depth` is the level of the sub-plan, with the top level at 0.
 - `.inconsistent(after:depth:)` — a sub-plan left the level in a state its remaining steps can't run from: a later step's preconditions, or the level's own goal, no longer hold. `after` names the sub-planner whose expansion first made the rest of the level unworkable, which is not always the step right before the one that failed.
-- `.depthExceeded(subPlanner:)` — expanding that sub-planner would nest deeper than `maxDepth`.
+- `.depthExceeded(subPlanner:depth:)` — expanding that sub-planner would nest deeper than `maxDepth`; `depth` is the level its sub-plan would have been at.
 - `.nodeLimitReached(subPlanner:depth:)` — a search stopped at `maxNodes` expansions, so whether a plan exists is unknown. `subPlanner` is `nil` when it was the top-level search. The limit applies to each search separately: one per level, plus one per recovery attempt.
 
 ## Recovering from a failed expansion
@@ -139,7 +139,7 @@ let result = planner.planHierarchically(
 
 The level that contains a sub-planner chooses its route by the sub-planner's cost, while `flattened.totalCost` reports what the primitives cost. A sub-planner declared cheaper than its sub-plan can therefore win over a genuinely cheaper alternative. Two tools keep the two numbers close:
 
-- `dynamicCost:` computes the cost from the state the sub-planner would start in — cheap with a gun already in hand, expensive without one. Pass `minimumCost:` with it to state the least it returns; the planner checks every step against that bound.
+- `dynamicCost:` computes the cost from the state the sub-planner would start in — cheap with a gun already in hand, expensive without one. Pass `minimumCost:` with it to state the least it returns; the planner checks every step against that bound, and stops for a cost below it in a debug build. A bound that cannot be true — negative, or above a `cost` that never changes — is rejected by the initializer.
 - `withExpandedCost(using:)` returns a copy whose cost in a state is the cost of the primitives it expands into from there. It runs a search for every state in which the level considers the sub-planner, so use it for small sub-hierarchies or for the composites whose declared cost can't be trusted.
 
 ```swift
@@ -159,4 +159,4 @@ Task sets don't have to be fixed. `childrenFor:` generates a sub-planner's child
 
 ## Several goals
 
-`planHierarchically(from:goals:tasks:selectingBy:)` picks a goal and returns it with its expanded plan. `.priority` takes the highest-priority goal whose hierarchy expands successfully; `.maxUtility` expands a plan for every goal and maximises `priority - flattened.totalCost`. If no goal can be planned, the failure is that of the highest-priority goal.
+`planHierarchically(from:goals:tasks:selectingBy:)` picks a goal and returns it with its expanded plan. `.priority` takes the highest-priority goal whose hierarchy expands successfully; `.maxUtility` expands a plan for every goal and maximises `priority - flattened.totalCost`; any `Int` is a valid priority. If no goal can be planned, the failure is that of the highest-priority goal.

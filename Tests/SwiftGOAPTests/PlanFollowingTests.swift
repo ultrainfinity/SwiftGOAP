@@ -299,6 +299,92 @@ final class PlanFollowingTests: XCTestCase {
         XCTAssertGreaterThan(planned, 100)
     }
 
+    // MARK: - What a call costs
+
+    private final class Calls: @unchecked Sendable {
+        var satisfies = 0
+        var applying = 0
+    }
+
+    /// A `RichWorldState` that counts the calls made on it and its successors.
+    private struct Watched: WorldState {
+        var base: RichWorldState
+        let calls: Calls
+
+        static func == (lhs: Watched, rhs: Watched) -> Bool { lhs.base == rhs.base }
+        func hash(into hasher: inout Hasher) { hasher.combine(base) }
+
+        func satisfies(_ conditions: RichWorldState.Conditions) -> Bool {
+            calls.satisfies += 1
+            return base.satisfies(conditions)
+        }
+        func applying(_ effects: RichWorldState.Effects) -> Watched {
+            calls.applying += 1
+            return Watched(base: base.applying(effects), calls: calls)
+        }
+        func heuristicDistance(to conditions: RichWorldState.Conditions) -> Int {
+            base.heuristicDistance(to: conditions)
+        }
+    }
+
+    private func plan(of actions: [BasicAction<Watched>], from start: Watched) -> GOAPPlan<BasicAction<Watched>> {
+        var states = [start]
+        for action in actions { states.append(states[states.count - 1].applying(action.effects)) }
+        return GOAPPlan(actions: actions, states: states)
+    }
+
+    func testPlanWhoseStepsDependOnEachOtherIsCheckedInLinearTime() {
+        // Step i needs `step == i`, so a remainder started anywhere but at the
+        // right place fails on its first action.
+        let length = 200
+        let calls = Calls()
+        let steps = (0..<length).map { i in
+            BasicAction<Watched>(
+                name: "step\(i)",
+                preconditions: ["step": .equals(.integer(i))],
+                effects: ["step": .set(.integer(i + 1))]
+            )
+        }
+        let chain = plan(of: steps, from: Watched(base: RichWorldState(["step": 0]), calls: calls))
+        let goal: RichWorldState.Conditions = ["step": .equals(.integer(length))]
+
+        calls.satisfies = 0
+        calls.applying = 0
+        let index = chain.resumeIndex(from: Watched(base: RichWorldState(["step": 1]), calls: calls), goal: goal)
+        XCTAssertEqual(index, 1)
+        XCTAssertLessThanOrEqual(calls.satisfies + calls.applying, 3 * length)
+
+        // A plan that no longer fits is dismissed more cheaply still.
+        calls.satisfies = 0
+        calls.applying = 0
+        XCTAssertNil(chain.resumeIndex(from: Watched(base: RichWorldState(["step": -1]), calls: calls), goal: goal))
+        XCTAssertLessThanOrEqual(calls.satisfies + calls.applying, 2 * length)
+    }
+
+    func testPlanOfOneRepeatedActionStaysWithinTheDocumentedBound() {
+        // Every remainder of a repeated action can run, so each is replayed to
+        // its end: the quadratic case the documentation describes.
+        let length = 50
+        let calls = Calls()
+        let drink = BasicAction<Watched>(name: "drink", preconditions: [:], effects: ["water": .add(1)])
+        let drinks = plan(
+            of: Array(repeating: drink, count: length),
+            from: Watched(base: RichWorldState(["water": 0]), calls: calls)
+        )
+        let goal: RichWorldState.Conditions = ["water": .greaterThanOrEqual(Double(length))]
+
+        for observed in [1, -1] {
+            calls.satisfies = 0
+            calls.applying = 0
+            let index = drinks.resumeIndex(
+                from: Watched(base: RichWorldState(["water": .integer(observed)]), calls: calls), goal: goal
+            )
+            XCTAssertEqual(index, observed == 1 ? 1 : nil)
+            XCTAssertLessThanOrEqual(calls.applying, length * (length + 1) / 2)
+            XCTAssertLessThanOrEqual(calls.satisfies, (length + 1) * (length + 2) / 2)
+        }
+    }
+
     // MARK: - GOAPGoal.isSatisfied
 
     func testGoalIsSatisfied() {

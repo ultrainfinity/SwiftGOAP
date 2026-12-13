@@ -66,9 +66,26 @@ extension GOAPPlan {
     /// `drink` actions resumes at the second once one drink's worth is there.
     ///
     /// Only `satisfies` and `applying` are used, so this works with any
-    /// `WorldState`. No search runs; the cost is at most `count² / 2` of those
-    /// calls. `state` has to hold every fact the remaining effects touch —
-    /// the same contract as planning from it.
+    /// `WorldState`, and no search runs. Each candidate index has the rest of
+    /// the plan replayed from `state` until a precondition fails, so the cost
+    /// depends on how soon that happens:
+    ///
+    /// - where each action needs what the one before it delivers, a remainder
+    ///   started too late fails on its first action, and the whole call takes
+    ///   a number of calls proportional to `count`;
+    /// - where later actions can already run in `state` — a plan that repeats
+    ///   one action with a relative effect is the plain case — every remainder
+    ///   runs to its end, up to `count² / 2` calls of each kind.
+    ///
+    /// A remainder has to start from `state` itself, so the replays share no
+    /// work: one pass over the plan cannot answer for all of them. Plans of a
+    /// dozen steps cost microseconds either way; for a plan of hundreds of
+    /// repeated steps, call this when the observed state changes, not on
+    /// every frame.
+    ///
+    /// `state` has to hold every fact the remaining effects touch — the same
+    /// contract as planning from it. A `RichWorldState` that lacks a fact an
+    /// `.add` or `.subtract` reaches stops the program rather than giving `nil`.
     public func resumeIndex(from state: Action.State, goal: Action.State.Conditions) -> Int? {
         var index = actions.count
         while index >= 0 {
@@ -194,7 +211,9 @@ public enum GOAPHierarchyError: Error, Equatable, Sendable {
     /// one that failed. `depth` is the level at which that was detected.
     case inconsistent(after: String, depth: Int)
     /// Expanding `subPlanner` would nest deeper than the allowed `maxDepth`.
-    case depthExceeded(subPlanner: String)
+    /// `depth` is the level its sub-plan would have been at — one past
+    /// `maxDepth`, counted the way the other cases count it.
+    case depthExceeded(subPlanner: String, depth: Int)
     /// A search gave up after `GOAPPlanner.maxNodes` expansions, so whether a
     /// plan exists is unknown — unlike `noPlan` and `refinementFailed`, which
     /// mean the search ran out of states. `subPlanner` is the sub-planner
