@@ -147,6 +147,38 @@ let honest = engage.withExpandedCost(using: planner)
 let tasks: [GOAPTask<Prim>] = [.subPlanner(honest), .primitive(snipe)]
 ```
 
+## Reusing sub-plans
+
+An agent that plans every tick, or a crowd of agents of one kind, expands the same sub-planners over and over. ``GOAPSubPlanCache`` keeps those expansions. Pass it to any `planHierarchically` overload:
+
+```swift
+var cache = GOAPSubPlanCache<Prim>(relevantMasks: [
+    "engage": GOAPSubPlanCache.relevantMask(of: engage, sampleStates: [start]),
+])
+
+let result = planner.planHierarchically(from: start, goal: goal, tasks: tasks, cache: &cache)
+```
+
+When the search reaches a sub-planner it first asks the cache for a sub-plan found earlier for that sub-planner from an *equivalent* state. A hit is replayed on the state the agent is really in, so the trajectory is exact and the plan is the one a search would have returned. A sub-planner that could not be expanded is remembered too. The top level is always searched.
+
+What counts as equivalent is the cache's projection:
+
+- By default it is the whole state. That is always right, and rarely useful: any fact that differs makes a new entry, and the bookkeeping costs more than it saves.
+- For a ``BooleanWorldState``, `init(capacity:relevantMasks:)` keys each named sub-planner by the facts in its mask only. `relevantMask(of:sampleStates:extra:)` works the mask out: the preconditions and effects of the children and the facts of the sub-goal, through every nested sub-planner. Facts read only by a `cost(in:)` or by a `childrenFor` closure do not show there; add them with `extra:`.
+- For any other state, pass a projection of your own to `init(capacity:projection:)`.
+
+A projection that drops a fact the sub-hierarchy depends on gives plans that differ from the uncached ones, and nothing reports it. There is no safe way to round numeric facts into a key: two agents with 40 and 45 credits can need different plans.
+
+Some rules for living with it:
+
+- **It is a value.** It is passed `inout`, takes no lock and needs nothing from the platform. Keep one wherever planning happens — per thread, per actor, per group of agents planned together. Caches kept apart do not share what they learn.
+- **Names are the key.** Sub-planners sharing a cache need distinct names.
+- **It does not notice change.** Call `invalidate()` when a sub-planner's children, costs or goal logic change.
+- **It is bounded.** At `capacity` entries (4096 by default) the least recently used quarter is dropped.
+- **`withExpandedCost` searches outside it.** The searches behind an expanded cost are not cached; the expansion that follows is.
+
+It pays where sub-plans take real searching and the same situations recur. It costs where every agent is in a state of its own, where the key is the whole state, or where sub-plans are one or two actions long. ``GOAPSubPlanCache/statistics`` tells which case you are in.
+
 ## Custom composites and dynamic task sets
 
 A type of your own that conforms to ``GOAPCompositeAction`` works with `refine` as it is. To put it in a task set and have `planHierarchically` expand it, wrap it: `GOAPSubPlanner(_:)` accepts any composite whose sub-actions are primitives or tasks and keeps its name, costs, conditions, sub-actions and sub-goal.

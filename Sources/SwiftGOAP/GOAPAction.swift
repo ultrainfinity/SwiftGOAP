@@ -270,30 +270,20 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     /// its own, once per state in which the level considers the sub-planner,
     /// so reserve it for small sub-hierarchies or wrap only the composites
     /// whose declared cost can't be trusted.
-    ///
-    /// With a `cache` the expansions behind the cost are cached, and shared
-    /// with `planHierarchically` when it is given the same cache, the same
-    /// planner and a `maxDepth` one greater: the search for a cost then also
-    /// prepares the expansion that follows.
     public func withExpandedCost(
         using planner: GOAPPlanner<State>,
-        maxDepth: Int = 16,
-        cache: GOAPSubPlanCache<Primitive>? = nil
+        maxDepth: Int = 16
     ) -> GOAPSubPlanner<Primitive> {
         let base = self
         return GOAPSubPlanner(
             name: name,
             cost: cost,
             dynamicCost: { state in
-                // Expanded as a step of a top level, so that the entries are
-                // the ones a hierarchical plan with maxDepth + 1 looks up.
-                let expansion = planner.expand(
-                    base,
+                let expansion = planner.planHierarchically(
                     from: state,
-                    depth: 1,
-                    maxDepth: maxDepth + 1,
-                    recovery: .none,
-                    cache: cache
+                    goal: base.subGoal(from: state),
+                    tasksFor: { base.subActions(in: $0) },
+                    maxDepth: maxDepth
                 )
                 if case .success(let plan) = expansion {
                     return plan.flattened.totalCost
