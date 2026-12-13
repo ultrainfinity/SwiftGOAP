@@ -95,4 +95,45 @@ final class BooleanWorldStateTests: XCTestCase {
         let cond = BooleanWorldState.facts([(4, true)])
         XCTAssertFalse(phantom.satisfies(cond), "phantom bits must not satisfy real conditions")
     }
+
+    // MARK: - Equality, hashing and printing, which the type writes out itself
+
+    func testEqualBitsUnderDifferentMasksAreDifferentStates() {
+        // Fact 1 unknown is not fact 1 false.
+        let unknown = BooleanWorldState(bits: 0b01, mask: 0b01)
+        let known = BooleanWorldState(bits: 0b01, mask: 0b11)
+        XCTAssertEqual(unknown.bits, known.bits)
+        XCTAssertNotEqual(unknown, known)
+        XCTAssertEqual(Set([unknown, known]).count, 2)
+        XCTAssertEqual([unknown: "unknown", known: "known"][known], "known")
+    }
+
+    func testEqualStatesHashAlikeHoweverTheyWereBuilt() {
+        var built = BooleanWorldState()
+        built.set(3, to: true)
+        built.set(0, to: false)
+        built.set(5, to: true)
+        built.clear(5)
+        let written = BooleanWorldState(bits: 0b1000, mask: 0b1001)
+        XCTAssertEqual(built, written)
+        XCTAssertEqual(built.hashValue, written.hashValue)
+        XCTAssertEqual(Set([built, written]).count, 1)
+    }
+
+    func testStatesThatDifferInOneBitAreUnequal() {
+        let base = BooleanWorldState(bits: 0b1010, mask: 0b1111)
+        for bit in 0..<4 {
+            let flipped = BooleanWorldState(bits: base.bits ^ (1 << UInt64(bit)), mask: base.mask)
+            XCTAssertNotEqual(base, flipped)
+        }
+    }
+
+    func testAStatePrintsUnderTheNamesItIsReadBy() {
+        let state = BooleanWorldState(bits: 1, mask: 5)
+        XCTAssertEqual(String(describing: state), "BooleanWorldState(bits: 1, mask: 5)")
+        var dumped = ""
+        dump(state, to: &dumped)
+        XCTAssertTrue(dumped.contains("bits: 1"))
+        XCTAssertFalse(dumped.contains("_"))
+    }
 }

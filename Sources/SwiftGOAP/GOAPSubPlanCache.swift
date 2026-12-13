@@ -79,7 +79,6 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         /// Times `invalidate()` was called.
         @inlinable public var invalidations: Int { _invalidations }
 
-        /// `hits / (hits + misses)`, or 0 before the first lookup.
         // The counters themselves. Internal, and visible to inlined code so
         // that a lookup made from a client's build can count without a call.
         @usableFromInline var _hits = 0
@@ -91,6 +90,7 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
 
         @usableFromInline init() {}
 
+        /// `hits / (hits + misses)`, or 0 before the first lookup.
         public var hitRate: Double {
             let total = hits + misses
             return total == 0 ? 0 : Double(hits) / Double(total)
@@ -327,6 +327,16 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         case .noPlan:
             return error
         }
+    }
+}
+
+// `print` and `dump` show the counters under the names they are read by.
+extension GOAPSubPlanCache.Statistics: CustomReflectable {
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            "hits": hits, "negativeHits": negativeHits, "misses": misses,
+            "rejections": rejections, "evictions": evictions, "invalidations": invalidations,
+        ], displayStyle: .struct)
     }
 }
 

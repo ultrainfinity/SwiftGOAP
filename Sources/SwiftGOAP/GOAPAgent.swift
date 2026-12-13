@@ -384,16 +384,16 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     @discardableResult
     public mutating func update(observing state: State, elapsed: Int = 1) -> GOAPAgentUpdate<Action> {
         precondition(elapsed >= 0, "GOAPAgent.update: elapsed must not be negative")
-        _time = time.addingUpTo(elapsed)
+        _time = _time.addingUpTo(elapsed)
         var bansLifted = liftExpiredBans()
-        let goalBefore = currentGoal?.name
+        let goalBefore = _currentGoal?.name
 
-        let isFirst = lastObservation == nil
-        let changed = isFirst || lastObservation != state
+        let isFirst = _lastObservation == nil
+        let changed = isFirst || _lastObservation != state
         _lastObservation = state
 
-        let running = currentAction
-        let searchesBefore = diagnostics.searchCount
+        let running = _currentAction
+        let searchesBefore = _diagnostics._searchCount
         // Why the running action stops, if it does, and whether it may carry
         // on unannounced when the next plan begins with it.
         var endReason: GOAPActionEndReason?
@@ -417,7 +417,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             ban(running.name)
             // The plan in hand just proved it cannot be carried out as it
             // is: look for one again, even where banning is turned off.
-            let failing = currentGoal?.name
+            let failing = _currentGoal?.name
             attempts.removeAll { $0.goal == failing }
             endReason = .failed
             follower = nil
@@ -427,13 +427,13 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         pendingFailure = false
 
         // 2. Inertia: inside the window nothing is re-read.
-        if let running, endReason == nil, time - runningSince < inertia(running) {
+        if let running, endReason == nil, _time - runningSince < inertia(running) {
             heldLastUpdate = true
             if bansLifted { banLiftedWhileHeld = true }
             refreshDiagnostics()
             return GOAPAgentUpdate(
-                ended: nil, started: nil, current: running, goal: currentGoal,
-                status: status, search: nil, isHeldByInertia: true, goalChanged: false
+                ended: nil, started: nil, current: running, goal: _currentGoal,
+                status: _status, search: nil, isHeldByInertia: true, goalChanged: false
             )
         }
         let wasHeld = heldLastUpdate
@@ -441,8 +441,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         bansLifted = bansLifted || banLiftedWhileHeld
         banLiftedWhileHeld = false
         // A search put off by `retryInterval` has come due.
-        let retryDue = deferrals.contains { time >= $0.value }
-        if retryDue { deferrals = deferrals.filter { time < $0.value } }
+        let retryDue = deferrals.contains { _time >= $0.value }
+        if retryDue { deferrals = deferrals.filter { _time < $0.value } }
         // Whether anything the decisions below depend on may have moved.
         let evaluate = changed || configChanged || goalsTouched || wasHeld
             || bansLifted || pendingReconsider || retryDue
@@ -462,7 +462,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
         // 4. Follow the plan.
         if var following = follower {
-            let goal = goals.first(where: { $0.name == currentGoal?.name })
+            let goal = goals.first(where: { $0.name == _currentGoal?.name })
             if goal == nil, evaluate || pendingReplan {
                 // The goal this plan served is no longer among the goals.
                 endReason = .cancelled
@@ -514,7 +514,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
         // 5. While a plan is running, see whether another goal should take over.
         var reconsidered = false
-        if let following = follower, let current = currentGoal, evaluate {
+        if let following = follower, let current = _currentGoal, evaluate {
             if let (goal, plan) = challenger(to: current, following: following, in: state) {
                 if endReason != .completed {
                     endReason = .preempted
@@ -522,7 +522,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 }
                 adopt(plan, for: goal, in: state)
             }
-            reconsidered = diagnostics.searchCount != searchesBefore
+            reconsidered = _diagnostics._searchCount != searchesBefore
         }
 
         // 6. With no plan, choose a goal — unless nothing a choice depends on
@@ -544,18 +544,18 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                     ended = GOAPActionEnd(action: running, reason: reason)
                     if let next {
                         started = next
-                        runningSince = time
+                        runningSince = _time
                     }
                 }
             }
         } else if let next {
             started = next
-            runningSince = time
+            runningSince = _time
         }
         _currentAction = next
 
         var trigger: GOAPSearchTrigger?
-        if diagnostics.searchCount != searchesBefore {
+        if _diagnostics._searchCount != searchesBefore {
             if let need {
                 trigger = need
             } else if isFirst {
@@ -578,9 +578,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         goalsTouched = false
 
         return GOAPAgentUpdate(
-            ended: ended, started: started, current: next, goal: currentGoal,
-            status: status, search: trigger, isHeldByInertia: false,
-            goalChanged: currentGoal?.name != goalBefore
+            ended: ended, started: started, current: next, goal: _currentGoal,
+            status: _status, search: trigger, isHeldByInertia: false,
+            goalChanged: _currentGoal?.name != goalBefore
         )
     }
 
@@ -750,7 +750,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 let index = plan.resumeIndex(from: state, goal: goal.conditions)
                 if attempt.state == state {
                     if index != nil { return (plan, true) }
-                } else if !choosingAfresh, time < due {
+                } else if !choosingAfresh, _time < due {
                     if let index, index < plan.count,
                        let rest = plan.replayed(from: state, startingAt: index) {
                         deferrals[goal.name] = due
@@ -763,7 +763,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 }
             } else {
                 if attempt.state == state { return nil }
-                if time < due {
+                if _time < due {
                     // Not yet; come back to it when the time is up, whether
                     // or not the world moves again before then.
                     deferrals[goal.name] = due
@@ -789,7 +789,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         }
         attempts.append(Attempt(
             goal: goal.name, state: state, configVersion: configVersion, banVersion: banVersion,
-            time: time, plan: report.plan, failure: report.plan == nil ? report : nil
+            time: _time, plan: report.plan, failure: report.plan == nil ? report : nil
         ))
         return report.plan
     }
@@ -832,7 +832,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
         bans.removeAll { $0.name == name }
         bans.append(GOAPActionBan(
-            name: name, until: time.addingUpTo(cooldown), consecutiveFailures: failures
+            name: name, until: _time.addingUpTo(cooldown), consecutiveFailures: failures
         ))
         banVersion += 1
     }
@@ -840,7 +840,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// Drops bans whose time is up. Returns whether any was dropped.
     @inlinable
     mutating func liftExpiredBans() -> Bool {
-        let now = time
+        let now = _time
         guard bans.contains(where: { $0.until <= now }) else { return false }
         bans.removeAll { $0.until <= now }
         banVersion += 1

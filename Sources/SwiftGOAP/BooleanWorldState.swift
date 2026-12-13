@@ -62,8 +62,8 @@ public struct BooleanWorldState: PinnableWorldState, Sendable {
     public func get(_ index: Int) -> Bool? {
         precondition((0..<64).contains(index), "fact index must be in 0..<64")
         let bit = UInt64(1) << index
-        guard (mask & bit) != 0 else { return nil }
-        return (bits & bit) != 0
+        guard (_mask & bit) != 0 else { return nil }
+        return (_bits & bit) != 0
     }
 
     /// Builds a state from a list of `(index, value)` pairs. Bits not in the
@@ -77,27 +77,27 @@ public struct BooleanWorldState: PinnableWorldState, Sendable {
 
     @inlinable
     public func satisfies(_ conditions: BooleanWorldState) -> Bool {
-        let care = conditions.mask
-        return (bits & care) == (conditions.bits & care)
+        let care = conditions._mask
+        return (_bits & care) == (conditions._bits & care)
     }
 
     @inlinable
     public func applying(_ effects: BooleanWorldState) -> BooleanWorldState {
-        let care = effects.mask
-        let newBits = (bits & ~care) | (effects.bits & care)
-        let newMask = mask | care
+        let care = effects._mask
+        let newBits = (_bits & ~care) | (effects._bits & care)
+        let newMask = _mask | care
         return BooleanWorldState(bits: newBits, mask: newMask)
     }
 
     @inlinable
     public func conditions(pinning effects: BooleanWorldState) -> BooleanWorldState {
-        BooleanWorldState(bits: bits & effects.mask, mask: effects.mask)
+        BooleanWorldState(bits: _bits & effects._mask, mask: effects._mask)
     }
 
     @inlinable
     public func heuristicDistance(to conditions: BooleanWorldState) -> Int {
-        let care = conditions.mask
-        let diff = (bits ^ conditions.bits) & care
+        let care = conditions._mask
+        let diff = (_bits ^ conditions._bits) & care
         return diff.nonzeroBitCount
     }
 }
@@ -117,6 +117,16 @@ extension BooleanWorldState {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(_bits)
         hasher.combine(_mask)
+    }
+}
+
+// MARK: - Printing
+
+// `print`, `dump` and a failed `XCTAssertEqual` show a state as its two
+// words under the names they are read by, not the names they are stored by.
+extension BooleanWorldState: CustomReflectable {
+    public var customMirror: Mirror {
+        Mirror(self, children: ["bits": bits, "mask": mask], displayStyle: .struct)
     }
 }
 

@@ -274,6 +274,10 @@ enum Verdict: String {
     case unchanged
 }
 
+/// The empty loop moving by more than this many percent between two runs
+/// says the machine changed, not the code.
+let driftPercent = 3.0
+
 /// Fewer samples than this on either side and the quartiles the verdict
 /// rests on are a matter of two or three values: no change is called.
 let minimumSamplesToCompare = 10
@@ -382,6 +386,16 @@ func printComparison(
     let differing = differences(between: baseline.environment, and: current.environment)
     if !differing.isEmpty {
         print("   The two runs were made under different conditions: " + differing.joined(separator: "; ") + ".")
+    }
+    // The empty loop does not depend on the library. If it moved, the
+    // machine was not in the same state for the two runs — something else
+    // was running, or the processor was held back — and every difference
+    // below has that in it.
+    if let loop = comparison.rows.first(where: { $0.now.group == "harness" }), abs(loop.change) * 100 > driftPercent {
+        print(
+            "   The empty loop itself ran \(String(format: "%+.1f%%", loop.change * 100)), and it does not depend on "
+                + "the library: the machine was not in the same state for the two runs. Measure both again."
+        )
     }
     let fewest = (baseline.measurements + current.measurements).map(\.samples.count).min() ?? 0
     if fewest < minimumSamplesToCompare {

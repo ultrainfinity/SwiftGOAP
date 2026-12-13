@@ -49,6 +49,34 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
         return sum
     }
 
+    // The same tasks with "engage" costed by what it expands into from the
+    // state at hand, not by what it declares: every time the top level
+    // weighs it, a hierarchical plan of its own is made to find out.
+    let costed: [GOAPTask<Flat>] = tasks.map { task in
+        if case .subPlanner(let subPlanner) = task {
+            return .subPlanner(subPlanner.withExpandedCost(using: planner))
+        }
+        return task
+    }
+    registry.add("hierarchy", "expand the whole tree", variant: "recovery: .replan(3), costs from expansion", unit: "plan", check: {
+        for member in members {
+            let plain = planner.planHierarchically(from: member, goal: goal, tasks: tasks, recovery: recovering)
+            let priced = planner.planHierarchically(from: member, goal: goal, tasks: costed, recovery: recovering)
+            guard let found = try? priced.get().flattened, let expected = try? plain.get().flattened else {
+                return "a member has no plan"
+            }
+            // Knowing the real costs can only find a plan as cheap or cheaper.
+            if found.totalCost > expected.totalCost { return "the plan with real costs is the dearer one" }
+        }
+        return nil
+    }) { n in
+        var sum = 0
+        for i in 0..<n {
+            sum &+= length(planner.planHierarchically(from: members[i & mask], goal: goal, tasks: costed, recovery: recovering))
+        }
+        return sum
+    }
+
     // The top level alone, with "engage" as one opaque action: the part of a
     // hierarchical plan no cache can take away.
     registry.add("hierarchy", "top level only (no expansion)", unit: "plan") { n in
@@ -394,8 +422,10 @@ func addAgentBenchmarks(to registry: inout Registry) {
 /// world says so; one frame in four something it has no use for changes;
 /// the other two nothing does. A finished patrol starts again, which is the
 /// only thing a guard searches for: one search in forty frames. The guards
-/// start at different points of that cycle, so every frame holds the same
-/// mix of work and a frame costs the same whenever it is taken.
+/// start at different points of that cycle, and the crowd is run in for a
+/// few frames when it is made — every guard's first update is a search,
+/// which no later frame is like — so every frame it is timed on holds the
+/// same mix of work and costs the same whenever it is taken.
 final class Crowd {
     /// Facts 0…10 are the waypoints; 11 is "fed"; 20 is the thing nobody
     /// has a use for.
@@ -422,7 +452,12 @@ final class Crowd {
         agents = (0..<size).map { _ in GOAPAgent(goals: Crowd.goals, actions: Crowd.actions) }
         // Guard `i` is `i % 40` frames into the forty of a patrol.
         worlds = (0..<size).map { Crowd.world(reached: ($0 % 40) / 4) }
+        for _ in 0..<Crowd.runIn { _ = step() }
     }
+
+    /// Frames taken before the crowd is handed over: the first, in which
+    /// everybody plans, and enough more for the first patrols to end.
+    static let runIn = 8
 
     var size: Int { agents.count }
     var searches: Int { agents.reduce(0) { $0 + $1.diagnostics.searchCount } }
@@ -467,7 +502,18 @@ func addCrowdBenchmarks(to registry: inout Registry) {
     // crowd small enough to run for many frames in a debug build.
     let behaves: () -> String? = {
         let crowd = Crowd(size: 80)
-        for _ in 0..<400 { _ = crowd.step() }
+        // Frame by frame, the searches made: after the run-in every frame
+        // has to hold the same few, or a sample depends on where it starts.
+        var perFrame: [Int] = []
+        var before = crowd.searches
+        for _ in 0..<(400 - Crowd.runIn) {
+            _ = crowd.step()
+            perFrame.append(crowd.searches - before)
+            before = crowd.searches
+        }
+        if let most = perFrame.max(), let fewest = perFrame.min(), most - fewest > 2 {
+            return "between \(fewest) and \(most) searches a frame; the frames are not alike"
+        }
         if crowd.stuck > 0 { return "\(crowd.stuck) guards are stuck" }
         // Ten patrols of forty frames each, give or take the one under way.
         let expected = crowd.size * 400 / 40

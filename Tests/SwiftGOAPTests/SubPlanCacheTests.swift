@@ -585,6 +585,14 @@ final class SubPlanCacheTests: XCTestCase {
         }
         XCTAssertGreaterThan(cache.statistics.hitRate, 0.5)
     }
+
+    func testStatisticsPrintUnderTheNamesTheyAreReadBy() {
+        let cache = GOAPSubPlanCache<BasicAction<BooleanWorldState>>()
+        XCTAssertEqual(
+            String(describing: cache.statistics),
+            "Statistics(hits: 0, negativeHits: 0, misses: 0, rejections: 0, evictions: 0, invalidations: 0)"
+        )
+    }
 }
 
 private extension Result {

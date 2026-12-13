@@ -231,3 +231,14 @@ public struct GOAPAgentDiagnostics<Action: GOAPAction>: Sendable {
 
     @usableFromInline init() {}
 }
+
+// `print` and `dump` show the diagnostics under the names they are read by.
+extension GOAPAgentDiagnostics: CustomReflectable {
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            "lastSearch": lastSearch as Any, "unplannableGoals": unplannableGoals,
+            "bannedActions": bannedActions, "searchCount": searchCount,
+            "staleFailureReports": staleFailureReports,
+        ], displayStyle: .struct)
+    }
+}

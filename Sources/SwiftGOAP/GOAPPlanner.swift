@@ -123,9 +123,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// apart by name is the expensive part: every action offered in every
     /// expanded state has its name read and hashed, once to note that it was
     /// offered and again when it applies. On the benchmark problems that makes
-    /// `search` about a quarter slower than `plan`, and twice as slow in a
-    /// build where cross-module optimization has made everything else cheap,
-    /// so it happens only when `trackingActions` is set.
+    /// `search` cost about twice what `plan` does, so it happens only when
+    /// `trackingActions` is set.
     @inlinable
     func runSearch<Action: GOAPAction>(
         from start: State,
@@ -230,10 +229,17 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 // Two integer compares on the way through; the message is
                 // only built when a cost is actually out of bounds.
                 if stepCost < 0 || stepCost < action.minimumCost {
-                    // A negative cost breaks the search itself, so it is
-                    // fatal everywhere. A cost below the declared bound does
-                    // not: the search stays sound with the cost as reported,
-                    // so only a debug build stops for it.
+                    // A negative cost breaks the search itself, so it stops
+                    // the program in release builds too. A cost below the
+                    // declared bound does not: the search stays sound with
+                    // the cost as reported, so only a debug build stops for it.
+                    //
+                    // This is a `precondition` in code compiled into the
+                    // client, so a client built with `-Ounchecked` loses it,
+                    // as it loses the standard library's. Stopping from code
+                    // the client's flags cannot reach was tried and measured:
+                    // a call here in place of the bare trap, even one taking
+                    // no arguments, made a search 2–5% slower for everyone.
                     if stepCost < 0 || trapsOnCostBelowMinimum {
                         preconditionFailure(Self.costViolation(of: action, cost: stepCost) ?? "")
                     }

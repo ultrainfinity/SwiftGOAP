@@ -45,6 +45,8 @@ A benchmark is called slower or faster when three things hold:
 
 A comparison needs at least 10 samples in each run; with fewer, nothing is called.
 
+None of this protects against a machine that was busier during one run than the other: then everything is slower, by about the same amount, and the samples back it. The comparison says so when it can tell — when the empty loop of the `harness` group, which does not depend on the library, itself moved by more than 3%. It was seen: a background scan that held one core turned 54 of 69 benchmarks "slower" by 5–12% on unchanged code, the empty loop among them.
+
 How well this works was measured on the machine the suite was developed on (an Apple M4), when the suite had 66 benchmarks:
 
 - **The same code against itself.** Four runs of one build were compared with each other in both directions, twelve comparisons in all. No benchmark was called slower or faster in any of them; at most one of the 66 was unclear.
@@ -59,13 +61,14 @@ What that was worth, on an Apple M4 — the same suite against the library befor
 
 | | Before | After | |
 |---|---:|---:|---:|
-| Planning with `BooleanWorldState`, 20 random problems | 17 ms | 3.3 ms | 5.2× |
-| Planning with `RichWorldState`, the same | 82 ms | 64 ms | 1.3× |
-| Choosing among 8 goals, 8 searches | 112 µs | 24 µs | 4.7× |
-| Hierarchical plan, two nested sub-planners | 26 µs | 6.3 µs | 4.1× |
-| Agent update, world unchanged | 867 ns | 65 ns | 13× |
-| Agent update, an unrelated fact changed | 9.1 µs | 0.51 µs | 18× |
-| One frame for 2000 patrolling agents | 10.8 ms | 1.07 ms | 10× |
+| Planning with `BooleanWorldState`, 20 random problems | 18 ms | 3.4 ms | 5.4× |
+| Planning with `RichWorldState`, the same | 84 ms | 66 ms | 1.3× |
+| Choosing among 8 goals, 8 searches | 115 µs | 24 µs | 4.8× |
+| Hierarchical plan, two nested sub-planners | 27 µs | 6.4 µs | 4.2× |
+| The same with costs taken from expansion | 45 µs | 11 µs | 4.1× |
+| Agent update, world unchanged | 916 ns | 64 ns | 14× |
+| Agent update, an unrelated fact changed | 9.3 µs | 0.52 µs | 18× |
+| One frame for 2000 patrolling agents | 10.9 ms | 1.09 ms | 10× |
 
 To see whether cross-module optimization adds anything on top:
 
@@ -73,7 +76,11 @@ To see whether cross-module optimization adds anything on top:
 swift run -c release -Xswiftc -cross-module-optimization --package-path Benchmarks SwiftGOAPBenchmarks --label cross-module
 ```
 
-Nothing in the binary says how it was built, so label such a run. On an Apple M4 it was called faster in two benchmarks of 69 — the crowds of 100 and 500 agents, by 9% — and in no other. A function on the hot path that is added without `@inlinable` would show up here as a difference between the two builds.
+Nothing in the binary says how it was built, so label such a run. On an Apple M4 it differs from the ordinary build in three or four benchmarks of 70, all in the crowd and the agent, by 8–12% and not in a steady direction: the crowd ran 9% faster with it in one pair of builds and 10% slower in the pair before. That is what rebuilding a binary does to code this tight (see below), not something the ordinary build lacks.
+
+A function on the hot path that is added without `@inlinable` looks different: a benchmark several times faster with cross-module optimization than without. It shows only if a benchmark reaches the function. `withExpandedCost` was missed that way, 2.5 times slower than it had to be, until a benchmark was written for it.
+
+What it costs: a client compiles the planner and the agent for its own types, so its build does more. A clean release build of this suite takes about 40% more compiler time than against the library before the change (11 s to 15 s of processor time), and its binary is 29% larger (1.10 MB to 1.42 MB). A debug build of a client runs as it did.
 
 ## How the numbers are made
 
@@ -119,7 +126,7 @@ The suite does not pin the process to a core or control frequency scaling. Four 
 | `problem sets` | 20 random problems with branching searches, some solvable and some not; `plan` on both representations and `search` against `plan`. |
 | `goals` | Choosing among 8 goals by priority and by utility, where utility needs one search and where it needs eight. |
 | `generated actions` | `actions:` against `actionsFor:`. |
-| `hierarchy` | Expanding a task set with two nested sub-planners, a quarter of whose first plans cannot be expanded: without recovery, with it, and the top level alone. |
+| `hierarchy` | Expanding a task set with two nested sub-planners, a quarter of whose first plans cannot be expanded: without recovery, with it, with the sub-planner's cost taken from its expansion (`withExpandedCost`), and the top level alone. |
 | `sub-plan cache` | The same hierarchy for a crowd of agents: no cache, a cache keyed by the whole state, a cache keyed by the facts the tasks read. |
 | `following` | `resumeIndex` where each step depends on the one before and where one action repeats, at 10 and 50 steps; `replayed`. |
 | `agent` | `GOAPAgent.update` when nothing changes (on both representations), when an unrelated fact changes, and with a goal that has no plan under two retry intervals; a whole errand on both representations; `setGoals` with moving priorities. |

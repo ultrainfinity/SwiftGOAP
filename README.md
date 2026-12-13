@@ -357,9 +357,9 @@ The plan is the one you would get without the cache. A sub-planner is looked up 
 - The A\* loop uses a closed set with reopen-on-better-g, so stale frontier entries are discarded immediately instead of re-expanded.
 - The `GOAPPlanner.maxNodes` cap (default 10,000) protects against runaway searches if your action set has bad cycles or your heuristic is too weak. `search` reports `.nodeLimitReached` when the cap, rather than the goal, is what stopped it.
 - The default heuristic counts unsatisfied facts. It is fast and produces sensible plans, but is not strictly admissible when one action satisfies multiple facts at once. In rare cases the returned plan may be one action longer than truly optimal — the standard GOAP trade-off.
-- The planner and the agent are generic over your state and action types. Their hot paths — the search, plan following, the agent's update, the sub-plan cache and every operation of `BooleanWorldState` — are `@inlinable`, so an ordinary release build of your code compiles them for your own types; nothing has to be switched on. On the [benchmark suite](#benchmarks) cross-module optimization adds nothing measurable to that except about a tenth in a crowd of agents.
+- The planner and the agent are generic over your state and action types. Their hot paths — the search, plan following, the agent's update, the sub-plan cache and every operation of `BooleanWorldState` — are `@inlinable`, so an ordinary release build of your code compiles them for your own types; nothing has to be switched on. On the [benchmark suite](#benchmarks) cross-module optimization changes nothing beyond a tenth either way in a few benchmarks, which is what rebuilding a binary does anyway.
 - `search` costs about twice what `plan` does on a set of random problems, because it keeps track of every action by name. Use `plan` where the report is not needed.
-- A `GOAPAgent` update in an unchanged world makes no search and costs about 65 ns; when a fact the agent has no use for changes, about half a microsecond. The agent searches only when something a search depends on has moved. For hierarchies planned over and over, a `GOAPSubPlanCache` keyed by the facts each sub-planner reads replaces most sub-plan searches with a lookup; keyed by the whole state it only adds work.
+- A `GOAPAgent` update in an unchanged world makes no search and costs about 64 ns; when a fact the agent has no use for changes, about half a microsecond. The agent searches only when something a search depends on has moved. For hierarchies planned over and over, a `GOAPSubPlanCache` keyed by the facts each sub-planner reads replaces most sub-plan searches with a lookup; keyed by the whole state it only adds work.
 
 ## Benchmarks
 
@@ -369,36 +369,36 @@ The repository carries a benchmark suite as a package of its own:
 swift run -c release --package-path Benchmarks
 ```
 
-It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent and a crowd of agents — 69 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
+It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent and a crowd of agents — 70 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
 
 A selection from an Apple M4 (ordinary release build, Swift 6, medians):
 
 | | `BooleanWorldState` | `RichWorldState` | |
 |---|---:|---:|---:|
 | `satisfies`, 2 conditions | 2.5 ns | 53 ns | 21× |
-| `applying`, 2 effects | 1.7 ns | 170 ns | 100× |
-| `heuristicDistance`, 4 conditions | 1.6 ns | 113 ns | 69× |
-| hash | 16 ns | 231 ns | 14× |
-| plan, 3 steps of 5 actions | 2.0 µs | 12 µs | 6.2× |
-| plan, chain of 10 steps | 2.9 µs | 36 µs | 12× |
-| plan, 1 step of 30 actions, state of 16 facts | 4.8 µs | 84 µs | 17× |
-| the same, state of 64 facts | 4.7 µs | 265 µs | 56× |
-| plan, 8 steps of 72 actions, state of 40 facts | 0.69 ms | 26 ms | 39× |
-| no plan, 1024 states searched | 0.33 ms | 5.5 ms | 16× |
-| 20 random problems, 24 actions each | 3.3 ms | 64 ms | 19× |
+| `applying`, 2 effects | 1.7 ns | 175 ns | 100× |
+| `heuristicDistance`, 4 conditions | 1.7 ns | 114 ns | 67× |
+| hash | 17 ns | 234 ns | 14× |
+| plan, 3 steps of 5 actions | 2.0 µs | 13 µs | 6.4× |
+| plan, chain of 10 steps | 3.0 µs | 37 µs | 13× |
+| plan, 1 step of 30 actions, state of 16 facts | 4.9 µs | 87 µs | 18× |
+| the same, state of 64 facts | 4.8 µs | 272 µs | 57× |
+| plan, 8 steps of 72 actions, state of 40 facts | 0.70 ms | 27 ms | 38× |
+| no plan, 1024 states searched | 0.34 ms | 5.5 ms | 16× |
+| 20 random problems, 24 actions each | 3.4 ms | 66 ms | 20× |
 
 The single operations are timed through the `WorldState` protocol, as generic code that has not been compiled for the state reaches them. The planner is compiled for your state, and there the three `BooleanWorldState` operations cost 0.5–0.7 ns.
 
 | With `BooleanWorldState` | |
 |---|---:|
 | choosing among 8 goals by utility, 8 searches | 24 µs |
-| 20 random problems with `search` instead of `plan` | 6.7 ms |
-| hierarchical plan, two nested sub-planners | 6.3 µs |
+| 20 random problems with `search` instead of `plan` | 6.8 ms |
+| hierarchical plan, two nested sub-planners | 6.4 µs |
 | the same with recovery, through a cache keyed by relevant facts | 4.0 µs |
-| agent update, world unchanged | 65 ns |
-| agent update, a fact the agent has no use for changed | 0.51 µs |
+| agent update, world unchanged | 64 ns |
+| agent update, a fact the agent has no use for changed | 0.52 µs |
 | agent errand, 10 actions from first update to goal | 10 µs |
-| one frame for 2000 patrolling agents, every one updated | 1.07 ms |
+| one frame for 2000 patrolling agents, every one updated | 1.1 ms |
 
 What the numbers say:
 

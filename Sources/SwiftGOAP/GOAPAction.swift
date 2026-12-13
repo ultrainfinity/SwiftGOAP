@@ -274,6 +274,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     /// so reserve it for small sub-hierarchies or wrap only the composites
     /// whose declared cost can't be trusted. Those searches do not go through
     /// a `GOAPSubPlanCache`; the expansion that follows them does.
+    @inlinable
     public func withExpandedCost(
         using planner: GOAPPlanner<State>,
         maxDepth: Int = 16
