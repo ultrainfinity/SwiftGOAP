@@ -44,6 +44,11 @@ The returned ``GOAPPlan`` carries the action sequence, total cost, and the traje
 - ``WorldState``
 - ``BooleanWorldState``
 - ``RichWorldState``
+- ``RichFact``
+- ``FactKind``
+- ``RichSchema``
+- ``RichConditions``
+- ``RichEffects``
 - ``StateValue``
 - ``StateCondition``
 - ``StateEffect``

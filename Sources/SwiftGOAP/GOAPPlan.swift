@@ -86,8 +86,9 @@ extension GOAPPlan {
     /// every frame.
     ///
     /// `state` has to hold every fact the remaining effects touch — the same
-    /// contract as planning from it. A `RichWorldState` that lacks a fact an
-    /// `.add` or `.subtract` reaches stops the program rather than giving `nil`.
+    /// contract as planning from it. A `RichWorldState` in which a fact an
+    /// `.add` or `.subtract` reaches is unknown stops the program rather than
+    /// giving `nil`.
     @inlinable
     public func resumeIndex(from state: Action.State, goal: Action.State.Conditions) -> Int? {
         var index = actions.count

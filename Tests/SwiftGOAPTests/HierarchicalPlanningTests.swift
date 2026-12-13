@@ -92,7 +92,7 @@ final class HierarchicalPlanningTests: XCTestCase {
     func testRichPinningSetBecomesEquals() {
         // The pinned value comes from self, not from the effect's payload, and
         // facts outside the effects are not constrained.
-        let before = RichWorldState(["door": "closed", "alarm": false])
+        let before = ReferenceRichWorldState(["door": "closed", "alarm": false])
         let effects: [String: StateEffect] = ["door": .set("open")]
         XCTAssertEqual(before.conditions(pinning: effects), ["door": .equals("closed")])
         XCTAssertEqual(before.applying(effects).conditions(pinning: effects), ["door": .equals("open")])
@@ -101,21 +101,21 @@ final class HierarchicalPlanningTests: XCTestCase {
     func testRichPinningAddBecomesLowerBound() {
         // Ammo 5 with an "add 2" effect: the state after has 7, so the pinned
         // condition is "ammo is at least 7" — more than declared still counts.
-        let start = RichWorldState(["ammo": 5])
+        let start = ReferenceRichWorldState(["ammo": 5])
         let effects: [String: StateEffect] = ["ammo": .add(2)]
         let pinned = start.applying(effects).conditions(pinning: effects)
         XCTAssertEqual(pinned, ["ammo": .greaterThanOrEqual(7)])
     }
 
     func testRichPinningSubtractBecomesUpperBound() {
-        let start = RichWorldState(["weight": 10])
+        let start = ReferenceRichWorldState(["weight": 10])
         let effects: [String: StateEffect] = ["weight": .subtract(4)]
         let pinned = start.applying(effects).conditions(pinning: effects)
         XCTAssertEqual(pinned, ["weight": .lessThanOrEqual(6)])
     }
 
     func testRichPinningNegativeDeltaFollowsDirectionOfChange() {
-        let start = RichWorldState(["heat": 10])
+        let start = ReferenceRichWorldState(["heat": 10])
         let cooling: [String: StateEffect] = ["heat": .add(-3)]
         XCTAssertEqual(
             start.applying(cooling).conditions(pinning: cooling),
@@ -170,7 +170,7 @@ final class HierarchicalPlanningTests: XCTestCase {
     }
 
     func testRefineRelativeEffectIsRelativeToStart() {
-        let restock = GOAPSubPlanner<BasicAction<RichWorldState>>(
+        let restock = GOAPSubPlanner<BasicAction<ReferenceRichWorldState>>(
             name: "restock",
             preconditions: [:],
             effects: ["ammo": .add(2)],
@@ -180,13 +180,13 @@ final class HierarchicalPlanningTests: XCTestCase {
                 effects: ["ammo": .add(1)]
             ))]
         )
-        let richPlanner = GOAPPlanner<RichWorldState>()
+        let richPlanner = GOAPPlanner<ReferenceRichWorldState>()
         XCTAssertEqual(
-            richPlanner.refine(restock, from: RichWorldState(["ammo": 5]))?.states.last,
-            RichWorldState(["ammo": 7])
+            richPlanner.refine(restock, from: ReferenceRichWorldState(["ammo": 5]))?.states.last,
+            ReferenceRichWorldState(["ammo": 7])
         )
         XCTAssertEqual(
-            richPlanner.refine(restock, from: RichWorldState(["ammo": 1]))?.actions.count,
+            richPlanner.refine(restock, from: ReferenceRichWorldState(["ammo": 1]))?.actions.count,
             2
         )
     }
@@ -295,8 +295,8 @@ final class HierarchicalPlanningTests: XCTestCase {
 
     // MARK: - Default sub-goal with numeric facts
 
-    private typealias RichPrim = BasicAction<RichWorldState>
-    private let richPlanner = GOAPPlanner<RichWorldState>()
+    private typealias RichPrim = BasicAction<ReferenceRichWorldState>
+    private let richPlanner = GOAPPlanner<ReferenceRichWorldState>()
 
     func testRefineAcceptsOvershootingARelativeEffect() {
         // "heal" promises +30; bandages come in steps of 20. Two of them give
@@ -307,9 +307,9 @@ final class HierarchicalPlanningTests: XCTestCase {
             effects: ["health": .add(30)],
             children: [.primitive(RichPrim(name: "bandage", preconditions: [:], effects: ["health": .add(20)]))]
         )
-        let plan = richPlanner.refine(heal, from: RichWorldState(["health": 10]))
+        let plan = richPlanner.refine(heal, from: ReferenceRichWorldState(["health": 10]))
         XCTAssertEqual(plan?.actions.map(\.name), ["bandage", "bandage"])
-        XCTAssertEqual(plan?.states.last, RichWorldState(["health": 50]))
+        XCTAssertEqual(plan?.states.last, ReferenceRichWorldState(["health": 50]))
     }
 
     func testRefineTreatsSubtractAsAnUpperBound() {
@@ -320,8 +320,8 @@ final class HierarchicalPlanningTests: XCTestCase {
             effects: ["load": .subtract(5)],
             children: [.primitive(RichPrim(name: "drop", preconditions: [:], effects: ["load": .subtract(3)]))]
         )
-        let plan = richPlanner.refine(lighten, from: RichWorldState(["load": 20]))
-        XCTAssertEqual(plan?.states.last, RichWorldState(["load": 14]))
+        let plan = richPlanner.refine(lighten, from: ReferenceRichWorldState(["load": 20]))
+        XCTAssertEqual(plan?.states.last, ReferenceRichWorldState(["load": 14]))
     }
 
     func testRefineMatchesSetGoalAcrossIntegerAndReal() {
@@ -332,7 +332,7 @@ final class HierarchicalPlanningTests: XCTestCase {
             effects: ["fuel": .set(6.0)],
             children: [.primitive(RichPrim(name: "pump", preconditions: [:], effects: ["fuel": .add(1)]))]
         )
-        let plan = richPlanner.refine(fill, from: RichWorldState(["fuel": 5]))
+        let plan = richPlanner.refine(fill, from: ReferenceRichWorldState(["fuel": 5]))
         XCTAssertEqual(plan?.actions.map(\.name), ["pump"])
     }
 
@@ -344,7 +344,7 @@ final class HierarchicalPlanningTests: XCTestCase {
             effects: ["level": .add(0.3)],
             children: [.primitive(RichPrim(name: "drip", preconditions: [:], effects: ["level": .add(0.1)]))]
         )
-        let plan = richPlanner.refine(fill, from: RichWorldState(["level": 0.0]))
+        let plan = richPlanner.refine(fill, from: ReferenceRichWorldState(["level": 0.0]))
         XCTAssertEqual(plan?.count, 3)
     }
 
@@ -368,14 +368,14 @@ final class HierarchicalPlanningTests: XCTestCase {
             preconditions: ["wood": .greaterThanOrEqual(3)],
             effects: ["wood": .subtract(3), "hut": .set(true)]
         )
-        let start = RichWorldState(["hasAxe": false, "wood": 0, "hut": false])
+        let start = ReferenceRichWorldState(["hasAxe": false, "wood": 0, "hut": false])
         let plan = try richPlanner.planHierarchically(
             from: start,
             goal: ["hut": .equals(true)],
             tasks: [.subPlanner(gather), .primitive(build)]
         ).get()
         XCTAssertEqual(plan.flattened.actions.map(\.name), ["buyAxe", "chop", "chop", "chop", "build"])
-        XCTAssertEqual(plan.states.last, RichWorldState(["hasAxe": true, "wood": 0, "hut": true]))
+        XCTAssertEqual(plan.states.last, ReferenceRichWorldState(["hasAxe": true, "wood": 0, "hut": true]))
     }
 
     // MARK: - States and composites outside the built-in types

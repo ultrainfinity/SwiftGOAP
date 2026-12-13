@@ -345,15 +345,15 @@ final class SearchDiagnosticsTests: XCTestCase {
     }
 
     func testRichStateReport() {
-        let drink = BasicAction<RichWorldState>(
+        let drink = BasicAction<ReferenceRichWorldState>(
             name: "drinkPotion",
             preconditions: ["potions": .greaterThan(0)],
             effects: ["health": .add(30), "potions": .subtract(1)]
         )
-        let start = RichWorldState(["health": 20, "potions": 2])
+        let start = ReferenceRichWorldState(["health": 20, "potions": 2])
         let goal: [String: StateCondition] = ["health": .greaterThanOrEqual(100)]
 
-        let report = GOAPPlanner<RichWorldState>().search(from: start, goal: goal, actions: [drink])
+        let report = GOAPPlanner<ReferenceRichWorldState>().search(from: start, goal: goal, actions: [drink])
 
         // 20 → 50 → 80, then the potions are gone.
         XCTAssertEqual(report.failure, .unreachable)

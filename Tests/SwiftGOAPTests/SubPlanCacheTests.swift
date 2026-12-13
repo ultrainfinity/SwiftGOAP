@@ -492,7 +492,7 @@ final class SubPlanCacheTests: XCTestCase {
     // MARK: - Effects that are relative
 
     func testRelativeEffectsAreReplayedOnTheActualNumbers() throws {
-        typealias Step = BasicAction<RichWorldState>
+        typealias Step = BasicAction<ReferenceRichWorldState>
         // "earn" asks for one coin more than there is; how many there are
         // does not change how to get one.
         let work = Step(name: "work", preconditions: ["tired": .equals(false)], effects: ["gold": .add(1), "tired": .set(true)])
@@ -501,16 +501,16 @@ final class SubPlanCacheTests: XCTestCase {
             name: "earn", preconditions: [:], effects: ["gold": .add(1)],
             children: [.primitive(work), .primitive(rest)])
         let top: [GOAPTask<Step>] = [.subPlanner(earn)]
-        let richPlanner = GOAPPlanner<RichWorldState>()
+        let richPlanner = GOAPPlanner<ReferenceRichWorldState>()
 
         // Keyed by tiredness alone: the amount of gold is left out.
         var cache = GOAPSubPlanCache<Step>(projection: { _, state in
-            RichWorldState(["tired": state.values["tired"] ?? .bool(false)])
+            ReferenceRichWorldState(["tired": state.values["tired"] ?? .bool(false)])
         })
         var reused = 0
         for (gold, tired) in [(3, false), (10, false), (10, true), (-4, true), (7, false)] {
-            let start = RichWorldState(["gold": .integer(gold), "tired": .bool(tired), "name": .text("npc\(gold)")])
-            let wanted: RichWorldState.Conditions = ["gold": .greaterThanOrEqual(Double(gold + 1))]
+            let start = ReferenceRichWorldState(["gold": .integer(gold), "tired": .bool(tired), "name": .text("npc\(gold)")])
+            let wanted: ReferenceRichWorldState.Conditions = ["gold": .greaterThanOrEqual(Double(gold + 1))]
             let cached = try richPlanner.planHierarchically(from: start, goal: wanted, tasks: top, cache: &cache).get()
             let plain = try richPlanner.planHierarchically(from: start, goal: wanted, tasks: top).get()
             XCTAssertEqual(cached.flattened.actions.map(\.name), plain.flattened.actions.map(\.name), "gold \(gold)")

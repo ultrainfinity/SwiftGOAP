@@ -276,16 +276,16 @@ final class GOAPAgentTests: XCTestCase {
     }
 
     func testRepeatedActionIsEndedAndStartedEachTime() {
-        typealias Rich = BasicAction<RichWorldState>
+        typealias Rich = BasicAction<ReferenceRichWorldState>
         let drink = Rich(
             name: "drink",
             preconditions: ["potions": .greaterThan(0)],
             effects: ["health": .add(30), "potions": .subtract(1)]
         )
-        let healthy = GOAPGoal<RichWorldState>(name: "healthy", conditions: ["health": .greaterThanOrEqual(100)])
+        let healthy = GOAPGoal<ReferenceRichWorldState>(name: "healthy", conditions: ["health": .greaterThanOrEqual(100)])
         var sim = Simulation(
             agent: GOAPAgent(goals: [healthy], actions: [drink]),
-            world: RichWorldState(["health": 20, "potions": 5])
+            world: ReferenceRichWorldState(["health": 20, "potions": 5])
         )
         sim.run()
 

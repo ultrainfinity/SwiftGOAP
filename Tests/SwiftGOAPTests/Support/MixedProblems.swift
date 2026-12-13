@@ -61,15 +61,49 @@ extension MixedProblem {
     }
 
     /// On the library's state.
-    var library: (start: RichWorldState, goal: [String: StateCondition], actions: [BasicAction<RichWorldState>]) {
+    var library: (
+        start: RichWorldState<MixedFact>, goal: RichConditions<MixedFact>,
+        actions: [BasicAction<RichWorldState<MixedFact>>]
+    ) {
         (
-            RichWorldState(Self.keyed(start)),
-            Self.keyed(goal),
+            RichWorldState(Self.typed(start)),
+            RichConditions(Self.typed(goal)),
             steps.map {
-                BasicAction(name: $0.name, cost: $0.cost, preconditions: Self.keyed($0.needs), effects: Self.keyed($0.gives))
+                BasicAction(
+                    name: $0.name, cost: $0.cost,
+                    preconditions: RichConditions(Self.typed($0.needs)), effects: RichEffects(Self.typed($0.gives))
+                )
             }
         )
     }
+
+    static func typed<Value>(_ facts: [Int: Value]) -> [MixedFact: Value] {
+        Dictionary(uniqueKeysWithValues: facts.map { (MixedFact(rawValue: $0.key), $0.value) })
+    }
+
+    /// What a library state, or its conditions, holds, under the names the
+    /// reference uses.
+    static func named<Value>(_ facts: [MixedFact: Value]) -> [String: Value] {
+        Dictionary(uniqueKeysWithValues: facts.map { (key($0.key.rawValue), $0.value) })
+    }
+}
+
+/// The schema as the library has it: a fact type of `schemaSize` facts, a
+/// fact's number settling its kind.
+struct MixedFact: RichFact {
+    let rawValue: Int
+
+    var factIndex: Int { rawValue }
+    var kind: FactKind {
+        switch MixedProblem.kind(of: rawValue) {
+        case .bool: return .bool
+        case .number: return .number
+        case .text: return .text
+        }
+    }
+
+    static var allCases: [MixedFact] { (0..<MixedProblem.schemaSize).map(MixedFact.init) }
+    static let schema = RichSchema<MixedFact>()
 }
 
 // MARK: - Drawing problems at random
