@@ -4,7 +4,7 @@ Thanks for thinking about contributing. SwiftGOAP is small, focused, and intenti
 
 ## Development setup
 
-Requires Swift 5.7+ (Swift 6 recommended for strict-concurrency builds).
+Requires Swift 6.0+ (Xcode 16+).
 
 ```bash
 git clone https://github.com/ultrainfinity/SwiftGOAP.git
@@ -19,7 +19,7 @@ swift test
 swift test                                              # all 360 tests
 swift test --filter PropertyBasedTests                  # 300 random problems
 swift test --filter PerformanceTests                    # XCTMeasure baselines (macOS only)
-swift build -Xswiftc -strict-concurrency=complete       # Swift 6 concurrency check
+swift build -Xswiftc -strict-concurrency=complete       # strict-concurrency check, tests included
 swift package generate-documentation --target SwiftGOAP  # the DocC catalog builds without warnings
 swift run --package-path Benchmarks SwiftGOAPBenchmarks --smoke   # every benchmark's scenario holds, and the measuring code works
 swift run --package-path Tests/NoFoundationLinkCheck     # a client without Foundation links and runs
