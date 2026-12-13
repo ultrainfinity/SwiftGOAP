@@ -33,7 +33,7 @@ That means you can change the world, add new actions, or shift the agent's goals
 Add to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/ultrainfinity/SwiftGOAP.git", from: "0.1.0")
+.package(url: "https://github.com/ultrainfinity/SwiftGOAP.git", from: "0.2.0")
 ```
 
 Then depend on the `SwiftGOAP` product:
@@ -44,7 +44,7 @@ Then depend on the `SwiftGOAP` product:
 
 Requires Swift 6.0+ (Xcode 16+). The platforms the library runs on are unchanged: iOS 13, macOS 10.15, tvOS 13, watchOS 6, and Linux.
 
-This README describes `main`. Release 0.1.0 has the planner, both world states, goals and dynamic costs and action sets; hierarchical planning, the sub-plan cache, search diagnostics, `minimumCost`, plan following and `GOAPAgent` come with the next release — see the [changelog](CHANGELOG.md). To use them before that, depend on `branch: "main"` instead of `from: "0.1.0"`.
+This README describes release 0.2.0. Coming from 0.1.0, two things changed under your feet: the minimum toolchain is Swift 6.0, and `RichWorldState` takes a fact type of your own in place of string keys — the [changelog](CHANGELOG.md) has the migration table. Everything else compiles as it did.
 
 ## Quick start: combat AI with `BooleanWorldState`
 
