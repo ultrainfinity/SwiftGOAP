@@ -60,24 +60,35 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
     /// Maps a state to the part of it a sub-planner's expansion depends on.
     public typealias Projection = @Sendable (_ subPlanner: String, _ state: State) -> State
 
-    typealias Expansion = Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
+    @usableFromInline typealias Expansion = Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
 
     /// Counters since the cache was created.
     public struct Statistics: Sendable, Equatable {
         /// Lookups answered from the cache (successful and failed sub-plans).
-        public internal(set) var hits = 0
+        @inlinable public var hits: Int { _hits }
         /// Of `hits`, those that returned a cached failure.
-        public internal(set) var negativeHits = 0
+        @inlinable public var negativeHits: Int { _negativeHits }
         /// Lookups that had to run a search.
-        public internal(set) var misses = 0
+        @inlinable public var misses: Int { _misses }
         /// Of `misses`, those where an entry was found but its steps did not
         /// fit the actual state. Anything above 0 means the projection drops
         /// a fact some sub-planner depends on.
-        public internal(set) var rejections = 0
+        @inlinable public var rejections: Int { _rejections }
         /// Entries dropped to stay within `capacity`.
-        public internal(set) var evictions = 0
+        @inlinable public var evictions: Int { _evictions }
         /// Times `invalidate()` was called.
-        public internal(set) var invalidations = 0
+        @inlinable public var invalidations: Int { _invalidations }
+
+        // The counters themselves. Internal, and visible to inlined code so
+        // that a lookup made from a client's build can count without a call.
+        @usableFromInline var _hits = 0
+        @usableFromInline var _negativeHits = 0
+        @usableFromInline var _misses = 0
+        @usableFromInline var _rejections = 0
+        @usableFromInline var _evictions = 0
+        @usableFromInline var _invalidations = 0
+
+        @usableFromInline init() {}
 
         /// `hits / (hits + misses)`, or 0 before the first lookup.
         public var hitRate: Double {
@@ -86,35 +97,72 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         }
     }
 
+    @usableFromInline
     struct Key: Hashable, Sendable {
-        let subPlanner: String
-        let state: State
+        @usableFromInline let subPlanner: String
+        @usableFromInline let state: State
         /// Levels still allowed below the sub-plan's own level.
-        let budget: Int
-        let maxNodes: Int
-        let attempts: Int
+        @usableFromInline let budget: Int
+        @usableFromInline let maxNodes: Int
+        @usableFromInline let attempts: Int
+
+        @inlinable
+        init(subPlanner: String, state: State, budget: Int, maxNodes: Int, attempts: Int) {
+            self.subPlanner = subPlanner
+            self.state = state
+            self.budget = budget
+            self.maxNodes = maxNodes
+            self.attempts = attempts
+        }
+
+        // Written out so that they can be inlined and specialised for the
+        // state: every lookup hashes a key and compares it. They are what
+        // the compiler's own would be — every field, in the order stored.
+        @inlinable
+        static func == (lhs: Key, rhs: Key) -> Bool {
+            lhs.subPlanner == rhs.subPlanner && lhs.state == rhs.state && lhs.budget == rhs.budget
+                && lhs.maxNodes == rhs.maxNodes && lhs.attempts == rhs.attempts
+        }
+
+        @inlinable
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(subPlanner)
+            hasher.combine(state)
+            hasher.combine(budget)
+            hasher.combine(maxNodes)
+            hasher.combine(attempts)
+        }
     }
 
-    private struct Entry: Sendable {
-        let result: Expansion
+    @usableFromInline
+    struct Entry: Sendable {
+        @usableFromInline let result: Expansion
         /// The level the result was found at; failures name levels, so a
         /// result reused at another level is shifted.
-        let depth: Int
-        var lastUse: UInt64
+        @usableFromInline let depth: Int
+        @usableFromInline var lastUse: UInt64
+
+        @inlinable
+        init(result: Expansion, depth: Int, lastUse: UInt64) {
+            self.result = result
+            self.depth = depth
+            self.lastUse = lastUse
+        }
     }
 
     /// Most entries kept at once. 0 keeps nothing: every lookup is a miss.
     public let capacity: Int
 
     /// Counters since the cache was created.
-    public private(set) var statistics = Statistics()
+    @inlinable public var statistics: Statistics { _statistics }
 
     /// Whether lookups are made at all. Off only for the placeholder the
     /// planner passes around when the caller gave no cache.
-    let isOn: Bool
-    private let project: Projection?
-    private var entries: [Key: Entry] = [:]
-    private var clock: UInt64 = 0
+    @usableFromInline let isOn: Bool
+    @usableFromInline let project: Projection?
+    @usableFromInline var entries: [Key: Entry]
+    @usableFromInline var clock: UInt64
+    @usableFromInline var _statistics: Statistics
 
     /// - Parameters:
     ///   - capacity: Most entries kept at once.
@@ -124,28 +172,36 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         self.capacity = Swift.max(0, capacity)
         self.project = projection
         self.isOn = true
+        self.entries = [:]
+        self.clock = 0
+        self._statistics = Statistics()
     }
 
-    private init(off: Void) {
+    @inlinable
+    init(off: Void) {
         self.capacity = 0
         self.project = nil
         self.isOn = false
+        self.entries = [:]
+        self.clock = 0
+        self._statistics = Statistics()
     }
 
     /// The cache the planner threads through a search that was given none.
     /// Nothing is looked up in it and nothing is stored.
-    static var off: GOAPSubPlanCache { GOAPSubPlanCache(off: ()) }
+    @inlinable static var off: GOAPSubPlanCache { GOAPSubPlanCache(off: ()) }
 
     /// Number of entries held.
-    public var count: Int { entries.count }
+    @inlinable public var count: Int { entries.count }
 
     /// Drops every entry. Call it when the actions, costs or goals of any
     /// sub-planner using the cache change.
     public mutating func invalidate() {
         entries.removeAll(keepingCapacity: true)
-        statistics.invalidations += 1
+        _statistics._invalidations += 1
     }
 
+    @inlinable
     func key(
         for subPlanner: String,
         state: State,
@@ -166,6 +222,7 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
     /// The cached expansion for `key`, replayed from `start` at `depth`
     /// towards `goal`, the sub-goal the sub-planner has there. `nil` when
     /// there is no entry, or when the cached steps do not fit `start`.
+    @inlinable
     mutating func lookup(
         _ key: Key,
         depth: Int,
@@ -173,7 +230,7 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         reaching goal: State.Conditions
     ) -> Expansion? {
         guard let index = entries.index(forKey: key) else {
-            statistics.misses += 1
+            _statistics._misses += 1
             return nil
         }
         let found = entries.values[index]
@@ -183,21 +240,22 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
             guard let replayed = Self.replay(plan, from: start, reaching: goal) else {
                 // The projection let through a state the plan was not made
                 // for. Search instead; the result takes the entry's place.
-                statistics.misses += 1
-                statistics.rejections += 1
+                _statistics._misses += 1
+                _statistics._rejections += 1
                 return nil
             }
             answer = .success(replayed)
         case .failure(let error):
-            statistics.negativeHits += 1
+            _statistics._negativeHits += 1
             answer = .failure(Self.shift(error, by: depth - found.depth))
         }
         clock &+= 1
         entries.values[index].lastUse = clock
-        statistics.hits += 1
+        _statistics._hits += 1
         return answer
     }
 
+    @inlinable
     mutating func store(_ key: Key, _ result: Expansion, depth: Int) {
         guard capacity > 0 else { return }
         if entries.count >= capacity, entries[key] == nil { evict() }
@@ -205,13 +263,14 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         entries[key] = Entry(result: result, depth: depth, lastUse: clock)
     }
 
-    private mutating func evict() {
+    @inlinable
+    mutating func evict() {
         let drop = Swift.max(1, entries.count / 4)
         // Every entry has its own `lastUse`, so the order is total and the
         // choice of victims does not depend on how the dictionary iterates.
         let victims = entries.sorted { $0.value.lastUse < $1.value.lastUse }.prefix(drop)
         for victim in victims { entries.removeValue(forKey: victim.key) }
-        statistics.evictions += drop
+        _statistics._evictions += drop
     }
 
     /// `plan` walked again from `start`: same steps, trajectory recomputed.
@@ -219,6 +278,7 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
     /// its step comes up, or the walk does not end in a state satisfying
     /// `goal` — which cannot happen while the projection keeps every fact the
     /// sub-planner depends on.
+    @inlinable
     static func replay(
         _ plan: GOAPHierarchicalPlan<Primitive>,
         from start: State,
@@ -252,6 +312,7 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
 
     /// `error` as it reads `delta` levels further down: every case that names
     /// a level names it counted from the top.
+    @inlinable
     static func shift(_ error: GOAPHierarchyError, by delta: Int) -> GOAPHierarchyError {
         guard delta != 0 else { return error }
         switch error {
@@ -266,6 +327,16 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         case .noPlan:
             return error
         }
+    }
+}
+
+// `print` and `dump` show the counters under the names they are read by.
+extension GOAPSubPlanCache.Statistics: CustomReflectable {
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            "hits": hits, "negativeHits": negativeHits, "misses": misses,
+            "rejections": rejections, "evictions": evictions, "invalidations": invalidations,
+        ], displayStyle: .struct)
     }
 }
 

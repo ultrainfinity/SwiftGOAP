@@ -15,6 +15,7 @@ public struct GOAPGoal<State: WorldState>: Sendable {
     }
 
     /// Whether `state` already meets the goal's conditions.
+    @inlinable
     public func isSatisfied(by state: State) -> Bool {
         state.satisfies(conditions)
     }
@@ -26,6 +27,7 @@ public struct GOAPGoal<State: WorldState>: Sendable {
     /// is a natural thing to write — would carry the subtraction out of range,
     /// so the result stops at the end it was heading for instead of trapping.
     /// Goals that far down all score `Int.min` and tie with one another.
+    @inlinable
     func utility(afterPaying cost: Int) -> Int {
         let (value, overflowed) = priority.subtractingReportingOverflow(cost)
         if !overflowed { return value }

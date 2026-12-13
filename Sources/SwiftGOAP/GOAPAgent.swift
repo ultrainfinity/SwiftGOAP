@@ -79,72 +79,100 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     // MARK: Observable state
 
     /// The sum of every `elapsed` passed to `update`.
-    public private(set) var time = 0
+    @inlinable public var time: Int { _time }
 
     /// Whether the agent is running a plan, has nothing to do, or can do
     /// nothing. `.idle` until the first `update`.
-    public private(set) var status: GOAPAgentStatus = .idle
+    @inlinable public var status: GOAPAgentStatus { _status }
 
     /// The goal being pursued, or `nil` when idle or stuck.
-    public private(set) var currentGoal: GOAPGoal<State>?
+    @inlinable public var currentGoal: GOAPGoal<State>? { _currentGoal }
 
     /// The action the caller should be performing, or `nil`.
-    public private(set) var currentAction: Action?
+    @inlinable public var currentAction: Action? { _currentAction }
 
     /// The state passed to the most recent `update`.
-    public private(set) var lastObservation: State?
+    @inlinable public var lastObservation: State? { _lastObservation }
 
     /// Searches, bans and goals without a plan — see `GOAPAgentDiagnostics`.
-    public private(set) var diagnostics = GOAPAgentDiagnostics<Action>()
+    @inlinable public var diagnostics: GOAPAgentDiagnostics<Action> { _diagnostics }
 
     /// The plan being followed, as the planner returned it.
-    public var plan: GOAPPlan<Action>? { follower?.plan }
+    @inlinable public var plan: GOAPPlan<Action>? { follower?.plan }
 
     /// Index of `currentAction` in `plan`.
-    public var stepIndex: Int? { follower?.cursor }
+    @inlinable public var stepIndex: Int? { follower?.cursor }
 
     // MARK: Private state
 
-    private var actionsFor: @Sendable (State) -> [Action]
-    private var follower: PlanFollower<Action>?
-    private var runningSince = 0
-    private var heldLastUpdate = false
+    // Everything from here to the initialisers is internal. It is marked as
+    // usable from inlined code because `update` is inlined into the caller's
+    // build, where it can be compiled for the caller's own state and action
+    // types; none of it is part of the API.
+
+    // What the read-only properties above hand out.
+    @usableFromInline var _time = 0
+    @usableFromInline var _status: GOAPAgentStatus = .idle
+    @usableFromInline var _currentGoal: GOAPGoal<State>?
+    @usableFromInline var _currentAction: Action?
+    @usableFromInline var _lastObservation: State?
+    @usableFromInline var _diagnostics = GOAPAgentDiagnostics<Action>()
+
+    @usableFromInline var actionsFor: @Sendable (State) -> [Action]
+    @usableFromInline var follower: PlanFollower<Action>?
+    @usableFromInline var runningSince = 0
+    @usableFromInline var heldLastUpdate = false
     /// A ban ran out while inertia held the running action.
-    private var banLiftedWhileHeld = false
+    @usableFromInline var banLiftedWhileHeld = false
 
-    private var pendingFailure = false
-    private var pendingReset = false
-    private var pendingReconsider = false
-    private var pendingReplan = false
-    private var goalsTouched = false
+    @usableFromInline var pendingFailure = false
+    @usableFromInline var pendingReset = false
+    @usableFromInline var pendingReconsider = false
+    @usableFromInline var pendingReplan = false
+    @usableFromInline var goalsTouched = false
     /// The running goal was given other conditions under its name.
-    private var runningGoalRewritten = false
-    private var configChanged = false
-    private var configVersion = 0
-    private var banVersion = 0
+    @usableFromInline var runningGoalRewritten = false
+    @usableFromInline var configChanged = false
+    @usableFromInline var configVersion = 0
+    @usableFromInline var banVersion = 0
 
-    private var satisfiedGoals: Set<String> = []
-    private var attempts: [Attempt] = []
-    private var bans: [GOAPActionBan] = []
-    private var failureCounts: [String: Int] = [:]
+    @usableFromInline var satisfiedGoals: Set<String> = []
+    @usableFromInline var attempts: [Attempt] = []
+    @usableFromInline var bans: [GOAPActionBan] = []
+    @usableFromInline var failureCounts: [String: Int] = [:]
     /// Goals whose search was put off because of `policy.retryInterval`,
     /// with the time at which it may run. The update that reaches one of
     /// those times looks at the goals again even if nothing else has changed.
-    private var deferrals: [String: Int] = [:]
+    @usableFromInline var deferrals: [String: Int] = [:]
 
     /// The last search for a goal, and what that search depended on. While
     /// the state, the configuration and the bans are what they were, it
     /// answers for the goal without another search.
-    private struct Attempt: Sendable {
-        let goal: String
-        let state: State
-        let configVersion: Int
-        let banVersion: Int
-        let time: Int
+    @usableFromInline
+    struct Attempt: Sendable {
+        @usableFromInline let goal: String
+        @usableFromInline let state: State
+        @usableFromInline let configVersion: Int
+        @usableFromInline let banVersion: Int
+        @usableFromInline let time: Int
         /// The plan that was found. `nil` when the search failed.
-        let plan: GOAPPlan<Action>?
+        @usableFromInline let plan: GOAPPlan<Action>?
         /// The failed search. `nil` when a plan was found.
-        let failure: GOAPSearchReport<Action>?
+        @usableFromInline let failure: GOAPSearchReport<Action>?
+
+        @inlinable
+        init(
+            goal: String, state: State, configVersion: Int, banVersion: Int, time: Int,
+            plan: GOAPPlan<Action>?, failure: GOAPSearchReport<Action>?
+        ) {
+            self.goal = goal
+            self.state = state
+            self.configVersion = configVersion
+            self.banVersion = banVersion
+            self.time = time
+            self.plan = plan
+            self.failure = failure
+        }
     }
 
     // MARK: Creating an agent
@@ -315,7 +343,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// action the agent has already moved on from.
     public mutating func reportFailure(of action: Action) {
         guard let current = currentAction, current.name == action.name else {
-            diagnostics.staleFailureReports += 1
+            _diagnostics._staleFailureReports += 1
             return
         }
         pendingFailure = true
@@ -352,19 +380,20 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// update costs one state comparison and nothing is searched, whether
     /// the agent is running, idle or stuck. `elapsed` adds up to at most
     /// `Int.max`, where `time` stays.
+    @inlinable
     @discardableResult
     public mutating func update(observing state: State, elapsed: Int = 1) -> GOAPAgentUpdate<Action> {
         precondition(elapsed >= 0, "GOAPAgent.update: elapsed must not be negative")
-        time = time.addingUpTo(elapsed)
+        _time = _time.addingUpTo(elapsed)
         var bansLifted = liftExpiredBans()
-        let goalBefore = currentGoal?.name
+        let goalBefore = _currentGoal?.name
 
-        let isFirst = lastObservation == nil
-        let changed = isFirst || lastObservation != state
-        lastObservation = state
+        let isFirst = _lastObservation == nil
+        let changed = isFirst || _lastObservation != state
+        _lastObservation = state
 
-        let running = currentAction
-        let searchesBefore = diagnostics.searchCount
+        let running = _currentAction
+        let searchesBefore = _diagnostics._searchCount
         // Why the running action stops, if it does, and whether it may carry
         // on unannounced when the next plan begins with it.
         var endReason: GOAPActionEndReason?
@@ -376,7 +405,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         if pendingReset {
             if running != nil { endReason = .cancelled }
             follower = nil
-            currentGoal = nil
+            _currentGoal = nil
             attempts.removeAll()
             bans.removeAll()
             failureCounts.removeAll()
@@ -388,7 +417,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             ban(running.name)
             // The plan in hand just proved it cannot be carried out as it
             // is: look for one again, even where banning is turned off.
-            attempts.removeAll { $0.goal == currentGoal?.name }
+            let failing = _currentGoal?.name
+            attempts.removeAll { $0.goal == failing }
             endReason = .failed
             follower = nil
             need = .actionFailed
@@ -397,13 +427,13 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         pendingFailure = false
 
         // 2. Inertia: inside the window nothing is re-read.
-        if let running, endReason == nil, time - runningSince < inertia(running) {
+        if let running, endReason == nil, _time - runningSince < inertia(running) {
             heldLastUpdate = true
             if bansLifted { banLiftedWhileHeld = true }
             refreshDiagnostics()
             return GOAPAgentUpdate(
-                ended: nil, started: nil, current: running, goal: currentGoal,
-                status: status, search: nil, isHeldByInertia: true, goalChanged: false
+                ended: nil, started: nil, current: running, goal: _currentGoal,
+                status: _status, search: nil, isHeldByInertia: true, goalChanged: false
             )
         }
         let wasHeld = heldLastUpdate
@@ -411,8 +441,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         bansLifted = bansLifted || banLiftedWhileHeld
         banLiftedWhileHeld = false
         // A search put off by `retryInterval` has come due.
-        let retryDue = deferrals.contains { time >= $0.value }
-        if retryDue { deferrals = deferrals.filter { time < $0.value } }
+        let retryDue = deferrals.contains { _time >= $0.value }
+        if retryDue { deferrals = deferrals.filter { _time < $0.value } }
         // Whether anything the decisions below depend on may have moved.
         let evaluate = changed || configChanged || goalsTouched || wasHeld
             || bansLifted || pendingReconsider || retryDue
@@ -432,13 +462,13 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
         // 4. Follow the plan.
         if var following = follower {
-            let goal = goals.first(where: { $0.name == currentGoal?.name })
+            let goal = goals.first(where: { $0.name == _currentGoal?.name })
             if goal == nil, evaluate || pendingReplan {
                 // The goal this plan served is no longer among the goals.
                 endReason = .cancelled
                 mayContinue = true
                 follower = nil
-                currentGoal = nil
+                _currentGoal = nil
                 need = .configurationChanged
             } else if pendingReplan {
                 endReason = .invalidated
@@ -446,13 +476,13 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 follower = nil
                 need = .configurationChanged
             } else if evaluate, let goal {
-                currentGoal = goal
+                _currentGoal = goal
                 following.goal = goal.conditions
                 switch following.plan.resumeIndex(from: state, goal: following.goal) {
                 case following.plan.count:
                     endReason = .completed
                     follower = nil
-                    currentGoal = nil
+                    _currentGoal = nil
                     need = .goalReached
                 case _ where runningGoalRewritten:
                     // The plan was made for what the goal used to ask for.
@@ -484,7 +514,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
         // 5. While a plan is running, see whether another goal should take over.
         var reconsidered = false
-        if let following = follower, let current = currentGoal, evaluate {
+        if let following = follower, let current = _currentGoal, evaluate {
             if let (goal, plan) = challenger(to: current, following: following, in: state) {
                 if endReason != .completed {
                     endReason = .preempted
@@ -492,7 +522,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 }
                 adopt(plan, for: goal, in: state)
             }
-            reconsidered = diagnostics.searchCount != searchesBefore
+            reconsidered = _diagnostics._searchCount != searchesBefore
         }
 
         // 6. With no plan, choose a goal — unless nothing a choice depends on
@@ -500,7 +530,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         if follower == nil, evaluate || need != nil {
             select(in: state)
         }
-        if follower != nil { status = .running }
+        if follower != nil { _status = .running }
 
         // 7. Work out what the caller has to stop and begin.
         let next = follower?.current
@@ -514,18 +544,18 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                     ended = GOAPActionEnd(action: running, reason: reason)
                     if let next {
                         started = next
-                        runningSince = time
+                        runningSince = _time
                     }
                 }
             }
         } else if let next {
             started = next
-            runningSince = time
+            runningSince = _time
         }
-        currentAction = next
+        _currentAction = next
 
         var trigger: GOAPSearchTrigger?
-        if diagnostics.searchCount != searchesBefore {
+        if _diagnostics._searchCount != searchesBefore {
             if let need {
                 trigger = need
             } else if isFirst {
@@ -548,9 +578,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         goalsTouched = false
 
         return GOAPAgentUpdate(
-            ended: ended, started: started, current: next, goal: currentGoal,
-            status: status, search: trigger, isHeldByInertia: false,
-            goalChanged: currentGoal?.name != goalBefore
+            ended: ended, started: started, current: next, goal: _currentGoal,
+            status: _status, search: trigger, isHeldByInertia: false,
+            goalChanged: _currentGoal?.name != goalBefore
         )
     }
 
@@ -558,7 +588,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
     /// Unsatisfied goals in the order they are tried: higher priority first,
     /// and among equals the one listed first.
-    private func candidates() -> [GOAPGoal<State>] {
+    @inlinable
+    func candidates() -> [GOAPGoal<State>] {
         goals.enumerated()
             .filter { !satisfiedGoals.contains($0.element.name) }
             .sorted {
@@ -571,9 +602,10 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
     /// Chooses a goal when there is no plan. Leaves the agent running, idle
     /// (every goal holds) or stuck (no unsatisfied goal has a plan).
-    private mutating func select(in state: State) {
+    @inlinable
+    mutating func select(in state: State) {
         let order = candidates()
-        currentGoal = nil
+        _currentGoal = nil
 
         switch strategy {
         case .priority:
@@ -600,7 +632,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 return
             }
         }
-        status = candidates().isEmpty ? .idle : .stuck
+        _status = candidates().isEmpty ? .idle : .stuck
     }
 
     /// A goal that should take over from `current`, with its plan, or `nil`.
@@ -609,7 +641,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// be a little old (see `plan(for:in:choosingAfresh:)`). The one that
     /// wins is planned for afresh before it is handed back, so the plan that
     /// gets adopted is always made from the state as it is now.
-    private mutating func challenger(
+    @inlinable
+    mutating func challenger(
         to current: GOAPGoal<State>,
         following: PlanFollower<Action>,
         in state: State
@@ -657,7 +690,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         }
     }
 
-    private mutating func adopt(_ plan: GOAPPlan<Action>, for goal: GOAPGoal<State>, in state: State) {
+    @inlinable
+    mutating func adopt(_ plan: GOAPPlan<Action>, for goal: GOAPGoal<State>, in state: State) {
         // A plan made from `state` normally resumes at 0; this skips leading
         // steps the world turns out not to need. The plan is never empty:
         // `plan(for:in:choosingAfresh:)` hands out none for a goal that holds.
@@ -667,8 +701,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             goal: goal.conditions,
             cursor: Swift.min(start, Swift.max(0, plan.count - 1))
         )
-        currentGoal = goal
-        status = .running
+        _currentGoal = goal
+        _status = .running
     }
 
     // MARK: Searching, and remembering searches
@@ -699,7 +733,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     ///   (`choosingAfresh`).
     ///
     /// Whatever was put off is taken up when its time comes: see `deferrals`.
-    private mutating func plan(
+    @inlinable
+    mutating func plan(
         for goal: GOAPGoal<State>,
         in state: State,
         choosingAfresh: Bool
@@ -715,7 +750,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 let index = plan.resumeIndex(from: state, goal: goal.conditions)
                 if attempt.state == state {
                     if index != nil { return (plan, true) }
-                } else if !choosingAfresh, time < due {
+                } else if !choosingAfresh, _time < due {
                     if let index, index < plan.count,
                        let rest = plan.replayed(from: state, startingAt: index) {
                         deferrals[goal.name] = due
@@ -728,7 +763,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 }
             } else {
                 if attempt.state == state { return nil }
-                if time < due {
+                if _time < due {
                     // Not yet; come back to it when the time is up, whether
                     // or not the world moves again before then.
                     deferrals[goal.name] = due
@@ -741,7 +776,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
     /// Searches for a plan for `goal` from `state` and remembers the answer.
     /// `nil` when there is no plan — or when the goal turns out to hold.
-    private mutating func freshPlan(for goal: GOAPGoal<State>, in state: State) -> GOAPPlan<Action>? {
+    @inlinable
+    mutating func freshPlan(for goal: GOAPGoal<State>, in state: State) -> GOAPPlan<Action>? {
         let report = search(for: goal, from: state)
         attempts.removeAll { $0.goal == goal.name }
         // The answer is as new as it gets: nothing is owed to this goal.
@@ -753,12 +789,13 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         }
         attempts.append(Attempt(
             goal: goal.name, state: state, configVersion: configVersion, banVersion: banVersion,
-            time: time, plan: report.plan, failure: report.plan == nil ? report : nil
+            time: _time, plan: report.plan, failure: report.plan == nil ? report : nil
         ))
         return report.plan
     }
 
-    private mutating func search(
+    @inlinable
+    mutating func search(
         for goal: GOAPGoal<State>,
         from state: State
     ) -> GOAPSearchReport<Action> {
@@ -772,14 +809,15 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 source(visited).filter { !banned.contains($0.name) }
             })
         }
-        diagnostics.searchCount += 1
-        diagnostics.lastSearch = report
+        _diagnostics._searchCount += 1
+        _diagnostics._lastSearch = report
         return report
     }
 
     // MARK: Bans
 
-    private mutating func ban(_ name: String) {
+    @inlinable
+    mutating func ban(_ name: String) {
         let failures = (failureCounts[name] ?? 0) + 1
         failureCounts[name] = failures
 
@@ -794,28 +832,31 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
         bans.removeAll { $0.name == name }
         bans.append(GOAPActionBan(
-            name: name, until: time.addingUpTo(cooldown), consecutiveFailures: failures
+            name: name, until: _time.addingUpTo(cooldown), consecutiveFailures: failures
         ))
         banVersion += 1
     }
 
     /// Drops bans whose time is up. Returns whether any was dropped.
-    private mutating func liftExpiredBans() -> Bool {
-        guard bans.contains(where: { $0.until <= time }) else { return false }
-        bans.removeAll { $0.until <= time }
+    @inlinable
+    mutating func liftExpiredBans() -> Bool {
+        let now = _time
+        guard bans.contains(where: { $0.until <= now }) else { return false }
+        bans.removeAll { $0.until <= now }
         banVersion += 1
         return true
     }
 
-    private mutating func refreshDiagnostics() {
-        diagnostics.bannedActions = bans
+    @inlinable
+    mutating func refreshDiagnostics() {
+        _diagnostics._bannedActions = bans
         var failures: [GOAPGoalFailure<Action>] = []
         for goal in candidates() {
             guard let attempt = attempts.first(where: { $0.goal == goal.name }),
                   let report = attempt.failure else { continue }
             failures.append(GOAPGoalFailure(goal: goal.name, report: report, time: attempt.time))
         }
-        diagnostics.unplannableGoals = failures
+        _diagnostics._unplannableGoals = failures
     }
 
     private struct Signature: Equatable {
@@ -855,9 +896,10 @@ private extension Equatable {
     }
 }
 
-private extension Int {
+extension Int {
     /// `self + amount` for an `amount` that is not negative, held at
     /// `Int.max` where the sum would pass it.
+    @inlinable
     func addingUpTo(_ amount: Int) -> Int {
         let (sum, overflowed) = addingReportingOverflow(amount)
         return overflowed ? .max : sum
@@ -866,10 +908,18 @@ private extension Int {
 
 /// One plan being followed towards one goal: the single-level core of the
 /// agent, kept apart so that a hierarchy can stack several of them.
+@usableFromInline
 struct PlanFollower<Action: GOAPAction>: Sendable {
-    var plan: GOAPPlan<Action>
-    var goal: Action.State.Conditions
-    var cursor: Int
+    @usableFromInline var plan: GOAPPlan<Action>
+    @usableFromInline var goal: Action.State.Conditions
+    @usableFromInline var cursor: Int
 
-    var current: Action { plan.actions[cursor] }
+    @inlinable
+    init(plan: GOAPPlan<Action>, goal: Action.State.Conditions, cursor: Int) {
+        self.plan = plan
+        self.goal = goal
+        self.cursor = cursor
+    }
+
+    @inlinable var current: Action { plan.actions[cursor] }
 }

@@ -1239,4 +1239,13 @@ final class GOAPAgentTests: XCTestCase {
         let decision = await brain.decide(seeing: start)
         XCTAssertEqual(decision, "pickupGun")
     }
+
+    func testDiagnosticsPrintUnderTheNamesTheyAreReadBy() {
+        let agent = GOAPAgent<BasicAction<BooleanWorldState>>(goals: [], actions: [])
+        let printed = String(describing: agent.diagnostics)
+        for name in ["lastSearch: nil", "unplannableGoals: []", "bannedActions: []", "searchCount: 0", "staleFailureReports: 0"] {
+            XCTAssertTrue(printed.contains(name), "\(name) is missing from \(printed)")
+        }
+        XCTAssertFalse(printed.contains("_"))
+    }
 }

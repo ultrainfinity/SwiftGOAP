@@ -43,6 +43,7 @@ public struct GOAPSearchStatistics: Equatable, Sendable {
 
     /// Statistics come from the planner. The initializer is internal so that
     /// a later release can add a counter without breaking anyone's code.
+    @inlinable
     init(
         expandedNodes: Int,
         generatedNodes: Int,
@@ -107,12 +108,14 @@ public struct GOAPSearchReport<Action: GOAPAction>: Sendable {
 
     /// The plan, or `nil` when the search failed — the same value
     /// `GOAPPlanner.plan` returns.
+    @inlinable
     public var plan: GOAPPlan<Action>? {
         if case .success(let plan) = result { return plan }
         return nil
     }
 
     /// The reason there is no plan, or `nil` when there is one.
+    @inlinable
     public var failure: GOAPSearchFailure? {
         if case .failure(let failure) = result { return failure }
         return nil
@@ -121,6 +124,7 @@ public struct GOAPSearchReport<Action: GOAPAction>: Sendable {
     /// Reports come from `GOAPPlanner.search`. The initializer is internal so
     /// that a report can gain fields later, and so that every report describes
     /// a search that actually ran.
+    @inlinable
     init(
         result: Result<GOAPPlan<Action>, GOAPSearchFailure>,
         statistics: GOAPSearchStatistics,

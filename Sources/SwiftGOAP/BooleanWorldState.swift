@@ -19,41 +19,51 @@ public struct BooleanWorldState: PinnableWorldState, Sendable {
     /// Bit values for the represented facts. Bit `i` is the value of fact `i`.
     /// Read-only externally so the invariant `bits & ~mask == 0` can't be
     /// broken by direct assignment — go through `init`, `set`, or `clear`.
-    public private(set) var bits: UInt64
+    @inlinable public var bits: UInt64 { _bits }
     /// Which bits carry meaningful information. Bits outside `mask` are "don't
     /// care" for satisfaction and "no effect" for application. Read-only
     /// externally for the same reason as `bits`.
-    public private(set) var mask: UInt64
+    @inlinable public var mask: UInt64 { _mask }
 
+    // The storage behind `bits` and `mask`. Internal, and visible to inlined
+    // code so that a client's build can see through every operation below
+    // without the properties themselves becoming settable.
+    @usableFromInline var _bits: UInt64
+    @usableFromInline var _mask: UInt64
+
+    @inlinable
     public init(bits: UInt64 = 0, mask: UInt64 = 0) {
         // Enforce invariant: bits set outside mask are meaningless and would
         // make `satisfies` produce wrong answers, so we drop them on the way in.
-        self.bits = bits & mask
-        self.mask = mask
+        self._bits = bits & mask
+        self._mask = mask
     }
 
     /// Sets fact `index` to `value`, marking it as cared-about.
+    @inlinable
     public mutating func set(_ index: Int, to value: Bool) {
         precondition((0..<64).contains(index), "fact index must be in 0..<64")
         let bit = UInt64(1) << index
-        mask |= bit
-        if value { bits |= bit } else { bits &= ~bit }
+        _mask |= bit
+        if value { _bits |= bit } else { _bits &= ~bit }
     }
 
     /// Clears the bit at `index` so it becomes "don't care".
+    @inlinable
     public mutating func clear(_ index: Int) {
         precondition((0..<64).contains(index), "fact index must be in 0..<64")
         let bit = UInt64(1) << index
-        mask &= ~bit
-        bits &= ~bit
+        _mask &= ~bit
+        _bits &= ~bit
     }
 
     /// Returns the value of fact `index`, or `nil` if it's "don't care".
+    @inlinable
     public func get(_ index: Int) -> Bool? {
         precondition((0..<64).contains(index), "fact index must be in 0..<64")
         let bit = UInt64(1) << index
-        guard (mask & bit) != 0 else { return nil }
-        return (bits & bit) != 0
+        guard (_mask & bit) != 0 else { return nil }
+        return (_bits & bit) != 0
     }
 
     /// Builds a state from a list of `(index, value)` pairs. Bits not in the
@@ -65,26 +75,58 @@ public struct BooleanWorldState: PinnableWorldState, Sendable {
         return s
     }
 
+    @inlinable
     public func satisfies(_ conditions: BooleanWorldState) -> Bool {
-        let care = conditions.mask
-        return (bits & care) == (conditions.bits & care)
+        let care = conditions._mask
+        return (_bits & care) == (conditions._bits & care)
     }
 
+    @inlinable
     public func applying(_ effects: BooleanWorldState) -> BooleanWorldState {
-        let care = effects.mask
-        let newBits = (bits & ~care) | (effects.bits & care)
-        let newMask = mask | care
+        let care = effects._mask
+        let newBits = (_bits & ~care) | (effects._bits & care)
+        let newMask = _mask | care
         return BooleanWorldState(bits: newBits, mask: newMask)
     }
 
+    @inlinable
     public func conditions(pinning effects: BooleanWorldState) -> BooleanWorldState {
-        BooleanWorldState(bits: bits & effects.mask, mask: effects.mask)
+        BooleanWorldState(bits: _bits & effects._mask, mask: effects._mask)
     }
 
+    @inlinable
     public func heuristicDistance(to conditions: BooleanWorldState) -> Int {
-        let care = conditions.mask
-        let diff = (bits ^ conditions.bits) & care
+        let care = conditions._mask
+        let diff = (_bits ^ conditions._bits) & care
         return diff.nonzeroBitCount
+    }
+}
+
+// MARK: - Equality and hashing
+
+// Written out, where the compiler would have provided them, so that they can
+// be inlined: the search asks both of every state it reaches. They are what
+// the compiler's own would be — both words, in the order they are stored.
+extension BooleanWorldState {
+    @inlinable
+    public static func == (lhs: BooleanWorldState, rhs: BooleanWorldState) -> Bool {
+        lhs._bits == rhs._bits && lhs._mask == rhs._mask
+    }
+
+    @inlinable
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(_bits)
+        hasher.combine(_mask)
+    }
+}
+
+// MARK: - Printing
+
+// `print`, `dump` and a failed `XCTAssertEqual` show a state as its two
+// words under the names they are read by, not the names they are stored by.
+extension BooleanWorldState: CustomReflectable {
+    public var customMirror: Mirror {
+        Mirror(self, children: ["bits": bits, "mask": mask], displayStyle: .struct)
     }
 }
 
@@ -105,16 +147,19 @@ extension BooleanWorldState {
         facts(pairs.map { ($0.0.rawValue, $0.1) })
     }
 
+    @inlinable
     public mutating func set<F: RawRepresentable>(_ fact: F, to value: Bool)
     where F.RawValue == Int {
         set(fact.rawValue, to: value)
     }
 
+    @inlinable
     public mutating func clear<F: RawRepresentable>(_ fact: F)
     where F.RawValue == Int {
         clear(fact.rawValue)
     }
 
+    @inlinable
     public func get<F: RawRepresentable>(_ fact: F) -> Bool?
     where F.RawValue == Int {
         get(fact.rawValue)

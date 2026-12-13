@@ -1,12 +1,12 @@
 # SwiftGOAP benchmarks
 
-A suite that times the library where its users spend time: single operations on a state, planning, choosing between goals, hierarchies and the sub-plan cache, following a plan, and the agent. It is a package of its own, so the library's manifest stays free of executables and of Foundation.
+A suite that times the library where its users spend time: single operations on a state, planning, choosing between goals, hierarchies and the sub-plan cache, following a plan, the agent, and a crowd of agents. It is a package of its own, so the library's manifest stays free of executables and of Foundation.
 
 ```bash
 swift run -c release --package-path Benchmarks
 ```
 
-A full run takes about 40 seconds. `--help` lists the options; the ones used most:
+A full run takes about 45 seconds. `--help` lists the options; the ones used most:
 
 ```bash
 swift run -c release --package-path Benchmarks SwiftGOAPBenchmarks --filter agent      # only what matches
@@ -45,31 +45,42 @@ A benchmark is called slower or faster when three things hold:
 
 A comparison needs at least 10 samples in each run; with fewer, nothing is called.
 
-How well this works was measured on the machine the suite was developed on (an Apple M4):
+None of this protects against a machine that was busier during one run than the other: then everything is slower, by about the same amount, and the samples back it. The comparison says so when it can tell — when the empty loop of the `harness` group, which does not depend on the library, itself moved by more than 3%. It was seen: a background scan that held one core turned 54 of 69 benchmarks "slower" by 5–12% on unchanged code, the empty loop among them.
+
+How well this works was measured on the machine the suite was developed on (an Apple M4), when the suite had 66 benchmarks:
 
 - **The same code against itself.** Four runs of one build were compared with each other in both directions, twelve comparisons in all. No benchmark was called slower or faster in any of them; at most one of the 66 was unclear.
 - **A slowdown put in on purpose.** Every sample of one run was multiplied by a factor and compared with another run. At 10% the comparison called 64 to 66 of the 66 benchmarks slower; at 8%, 62 to 65; at 6%, just over the threshold, 42 to 59.
-- **A real difference.** A build with cross-module optimization was called faster in 47 or 48 benchmarks, depending on the run it was compared with, and slower in none.
+- **A real difference.** Before the library's hot paths were made inlinable, a build with cross-module optimization was called faster in 47 or 48 benchmarks, depending on the run it was compared with, and slower in none.
 
-## What a client gets, and what it could get
+## Does a client need cross-module optimization?
 
-The planner and the agent are generic over the caller's state and action types. Built the ordinary way, that code is not specialised across the module boundary. To see what specialisation is worth:
+No. The planner and the agent are generic over the caller's state and action types, and generic code is fast only once it has been compiled for the types it is used with. The library's hot paths are `@inlinable`, which lets an ordinary release build of the client do that. This suite is such a client: it is a package of its own that depends on the library, built with nothing but `-c release`.
+
+What that was worth, on an Apple M4 — the same suite against the library before and after its hot paths were marked:
+
+| | Before | After | |
+|---|---:|---:|---:|
+| Planning with `BooleanWorldState`, 20 random problems | 18 ms | 3.4 ms | 5.4× |
+| Planning with `RichWorldState`, the same | 84 ms | 66 ms | 1.3× |
+| Choosing among 8 goals, 8 searches | 115 µs | 24 µs | 4.8× |
+| Hierarchical plan, two nested sub-planners | 27 µs | 6.4 µs | 4.2× |
+| The same with costs taken from expansion | 45 µs | 11 µs | 4.1× |
+| Agent update, world unchanged | 916 ns | 64 ns | 14× |
+| Agent update, an unrelated fact changed | 9.3 µs | 0.52 µs | 18× |
+| One frame for 2000 patrolling agents | 10.9 ms | 1.09 ms | 10× |
+
+To see whether cross-module optimization adds anything on top:
 
 ```bash
 swift run -c release -Xswiftc -cross-module-optimization --package-path Benchmarks SwiftGOAPBenchmarks --label cross-module
 ```
 
-Nothing in the binary says how it was built, so label such a run. On an Apple M4 the gain depends on what is timed:
+Nothing in the binary says how it was built, so label such a run. On an Apple M4 it differs from the ordinary build in three or four benchmarks of 70, all in the crowd and the agent, by 8–12% and not in a steady direction: the crowd ran 9% faster with it in one pair of builds and 10% slower in the pair before. That is what rebuilding a binary does to code this tight (see below), not something the ordinary build lacks.
 
-| | Gain |
-|---|---|
-| Planning with `BooleanWorldState` | 3.8–6.4× |
-| Planning with `RichWorldState` | 1.1–1.7× |
-| Choosing among several goals | none |
-| Hierarchies and the sub-plan cache | 3.2–3.3× |
-| Agent updates | 4.2–18× |
+A function on the hot path that is added without `@inlinable` looks different: a benchmark several times faster with cross-module optimization than without. It shows only if a benchmark reaches the function. `withExpandedCost` was missed that way, 2.5 times slower than it had to be, until a benchmark was written for it.
 
-The numbers in the main README are from the ordinary build, because that is what a client gets without asking.
+What it costs: a client compiles the planner and the agent for its own types, so its build does more. A clean release build of this suite takes about 40% more compiler time than against the library before the change (11 s to 15 s of processor time), and its binary is 29% larger (1.10 MB to 1.42 MB). A debug build of a client runs as it did.
 
 ## How the numbers are made
 
@@ -95,7 +106,7 @@ Each round is taken by a newly started copy of the program. Where a process's me
 
 ## What the numbers do not say
 
-**The one-operation figures are rates, not delays.** The `state` group times an operation in a loop that does nothing else. The iterations do not depend on each other, so a processor works on several at once, and a call of two nanoseconds here does not add two nanoseconds to code that waits for its result. The group has two flavours for `BooleanWorldState` because the answer depends on the build: called through the `WorldState` protocol, as the planner calls it in an ordinary build, an operation costs about 2 ns; where the compiler sees the concrete type, as it does for the planner under cross-module optimization, it costs 0.5–0.7 ns — little more than the loop around it, which the `harness` group times alone at 0.26 ns. The ratio between the two representations follows: `RichWorldState` is 14–106 times slower on single operations counted the first way, and 2–15 times slower on whole plans, which is the figure to plan by.
+**The one-operation figures are rates, not delays.** The `state` group times an operation in a loop that does nothing else. The iterations do not depend on each other, so a processor works on several at once, and a call of two nanoseconds here does not add two nanoseconds to code that waits for its result. The group has two flavours for `BooleanWorldState` because the answer depends on the caller: called through the `WorldState` protocol, as generic code that has not been compiled for the state calls it, an operation costs about 2 ns; where the compiler sees the concrete type, as it does in the planner once that is compiled for the client's types, it costs 0.5–0.7 ns — little more than the loop around it, which the `harness` group times alone at 0.26 ns. The ratio between the two representations follows: `RichWorldState` is 14–106 times slower on single operations counted the first way, and 6–56 times slower on whole plans, which is the figure to plan by.
 
 **A rebuilt binary is a different layout.** Changing any code moves the rest, and where a loop of a few instructions lands in memory can change its speed by several percent. Between two builds, the nanosecond-scale rows moved by up to 7% with no change to the code they time. Treat a small change in the `state` group after an unrelated edit as likely to be this; the planning and agent rows are steadier.
 
@@ -103,7 +114,7 @@ Each round is taken by a newly started copy of the program. Where a process's me
 
 **What is not measured at all.** Allocations, the slowest single call rather than the typical one, memory use, domains of hundreds of actions, and several agents planning at once on different threads.
 
-The suite does not pin the process to a core or control frequency scaling. Four runs of the same build differed by 1.6% on the typical benchmark and by 8.5% on the worst. Numbers from different machines or compilers are not comparable; ratios within one run mostly are.
+The suite does not pin the process to a core or control frequency scaling. Four runs of the same build differed by 1.6% on the typical benchmark and by 8.5% on the worst (measured when the suite had 66 benchmarks). Numbers from different machines or compilers are not comparable; ratios within one run mostly are.
 
 ## What is measured
 
@@ -115,9 +126,10 @@ The suite does not pin the process to a core or control frequency scaling. Four 
 | `problem sets` | 20 random problems with branching searches, some solvable and some not; `plan` on both representations and `search` against `plan`. |
 | `goals` | Choosing among 8 goals by priority and by utility, where utility needs one search and where it needs eight. |
 | `generated actions` | `actions:` against `actionsFor:`. |
-| `hierarchy` | Expanding a task set with two nested sub-planners, a quarter of whose first plans cannot be expanded: without recovery, with it, and the top level alone. |
+| `hierarchy` | Expanding a task set with two nested sub-planners, a quarter of whose first plans cannot be expanded: without recovery, with it, with the sub-planner's cost taken from its expansion (`withExpandedCost`), and the top level alone. |
 | `sub-plan cache` | The same hierarchy for a crowd of agents: no cache, a cache keyed by the whole state, a cache keyed by the facts the tasks read. |
 | `following` | `resumeIndex` where each step depends on the one before and where one action repeats, at 10 and 50 steps; `replayed`. |
 | `agent` | `GOAPAgent.update` when nothing changes (on both representations), when an unrelated fact changes, and with a goal that has no plan under two retry intervals; a whole errand on both representations; `setGoals` with moving priorities. |
+| `crowd` | One frame for 100, 500 and 2000 agents on patrol, each shown its own world and updated: one in four finds its step done, one in four sees an unrelated fact change, two see nothing new, and one in forty plans its next round. |
 
 To add one, register it in the file for its group with `registry.add(group, name, variant:unit:expansions:check:)`: a closure taking the iteration count and returning a checksum, a `check` returning `nil` when the scenario does what its name says, and, for a search, `expansions` returning how many nodes one iteration expands.
