@@ -36,6 +36,18 @@ final class SendableConformanceTests: XCTestCase {
         requireSendable(GOAPSearchStatistics.self)
         requireSendable(GOAPSearchReport<BasicAction<BooleanWorldState>>.self)
         requireSendable(GOAPSearchReport<BasicAction<RichWorldState>>.self)
+        requireSendable(GOAPAgent<BasicAction<BooleanWorldState>>.self)
+        requireSendable(GOAPAgent<BasicAction<RichWorldState>>.self)
+        requireSendable(GOAPAgent<GOAPTask<BasicAction<BooleanWorldState>>>.self)
+        requireSendable(GOAPAgentUpdate<BasicAction<BooleanWorldState>>.self)
+        requireSendable(GOAPActionEnd<BasicAction<BooleanWorldState>>.self)
+        requireSendable(GOAPActionEndReason.self)
+        requireSendable(GOAPAgentStatus.self)
+        requireSendable(GOAPSearchTrigger.self)
+        requireSendable(GOAPAgentPolicy.self)
+        requireSendable(GOAPAgentDiagnostics<BasicAction<BooleanWorldState>>.self)
+        requireSendable(GOAPGoalFailure<BasicAction<BooleanWorldState>>.self)
+        requireSendable(GOAPActionBan.self)
     }
 
     private func requireSendable<T: Sendable>(_: T.Type) {}
