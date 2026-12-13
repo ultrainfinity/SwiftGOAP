@@ -417,6 +417,77 @@ public struct RichWorldState<Fact: RichFact>: PinnableWorldState, Sendable {
     }
 }
 
+// MARK: - Part of a state
+
+/// Some of a fact type's facts, as the places a state has to clear to be
+/// left with those alone. Worked out once for many states; see
+/// `RichWorldState.keeping(_:)`.
+@usableFromInline
+struct RichSelection<Fact: RichFact>: Sendable {
+    /// The chosen facts among the schema's first 64.
+    @usableFromInline let kept0: UInt64
+    /// For each pair of plane words in storage that loses a fact: where its
+    /// `known` word is, and the chosen facts of that word.
+    @usableFromInline let planes: [Plane]
+    /// The value words of the numeric and text facts left out.
+    @usableFromInline let slots: [Int]
+    /// The strings of the text facts left out.
+    @usableFromInline let texts: [Int]
+
+    @usableFromInline
+    struct Plane: Sendable {
+        @usableFromInline let index: Int
+        @usableFromInline let kept: UInt64
+    }
+
+    @usableFromInline
+    init(_ facts: Set<Fact>) {
+        let schema = Fact.schema
+        var kept = [UInt64](repeating: 0, count: Swift.max(1, (schema.ordered.count + 63) / 64))
+        var present = kept
+        var slots: [Int] = []
+        var texts: [Int] = []
+        for fact in schema.ordered {
+            let place = schema.place(of: fact)
+            present[place.dense / 64] |= place.bit
+            if facts.contains(fact) {
+                kept[place.dense / 64] |= place.bit
+            } else {
+                if place.slot >= 0 { slots.append(place.slot) }
+                if place.text >= 0 { texts.append(place.text) }
+            }
+        }
+        var planes: [Plane] = []
+        for word in 1..<kept.count where kept[word] != present[word] {
+            planes.append(Plane(index: 2 * (word - 1), kept: kept[word]))
+        }
+        self.kept0 = kept[0]
+        self.planes = planes
+        self.slots = slots
+        self.texts = texts
+    }
+}
+
+extension RichWorldState {
+    /// This state with only the facts of `selection` known: what the others
+    /// held is forgotten. A state that knew none of the others to begin with
+    /// comes back sharing its storage.
+    @inlinable
+    func keeping(_ selection: RichSelection<Fact>) -> RichWorldState {
+        var kept = self
+        kept.known0 &= selection.kept0
+        kept.truth0 &= selection.kept0
+        for plane in selection.planes {
+            kept.write(storage[plane.index] & plane.kept, at: plane.index)
+            kept.write(storage[plane.index + 1] & plane.kept, at: plane.index + 1)
+        }
+        // An unknown fact has its value word at zero, and no string.
+        for slot in selection.slots { kept.write(0, at: slot) }
+        for text in selection.texts { kept.write("", atText: text) }
+        return kept
+    }
+}
+
 // MARK: - Storage
 
 /// What a state's storage keeps beside its words.

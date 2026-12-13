@@ -83,6 +83,39 @@ private struct JustOverAWord: LaidOut {
     static let schema = RichSchema<JustOverAWord>()
 }
 
+/// 40 flags and nothing else: a state over it is its two words, with no
+/// storage at all.
+private struct FlagsAlone: LaidOut {
+    let number: Int
+    init(number: Int) { self.number = number }
+    static let size = 40
+    static func kind(of number: Int) -> MixedProblem.Kind { .bool }
+    static let schema = RichSchema<FlagsAlone>()
+}
+
+/// Exactly 64 facts of every kind: the state's own words are full, and
+/// nothing is left for a plane in storage.
+private struct ExactlyAWord: LaidOut {
+    let number: Int
+    init(number: Int) { self.number = number }
+    static let size = 64
+    static func kind(of number: Int) -> MixedProblem.Kind {
+        number % 4 == 3 ? .text : number % 4 == 2 ? .number : .bool
+    }
+    static let schema = RichSchema<ExactlyAWord>()
+}
+
+/// 65 facts: one text fact alone in a plane in storage.
+private struct AWordAndOne: LaidOut {
+    let number: Int
+    init(number: Int) { self.number = number }
+    static let size = 65
+    static func kind(of number: Int) -> MixedProblem.Kind {
+        number % 4 == 3 ? .text : number % 4 == 2 ? .number : .bool
+    }
+    static let schema = RichSchema<AWordAndOne>()
+}
+
 /// 35 booleans, so three of them are past the half-word, two numbers and
 /// two texts.
 private enum Board: Int, RichFact {
@@ -118,6 +151,14 @@ final class RichLayoutTests: XCTestCase {
 
     func testASchemaJustOverAWordAgrees() {
         compare(JustOverAWord.self, seed: 0x1A7E_0003)
+    }
+
+    func testSchemasThatFillTheStatesOwnWordsAgree() {
+        XCTAssertNil(RichWorldState<FlagsAlone>().storage.buffer, "flags alone need no storage")
+        compare(FlagsAlone.self, seed: 0x1A7E_0004, rounds: 150)
+        compare(ExactlyAWord.self, seed: 0x1A7E_0005, rounds: 150)
+        XCTAssertEqual(AWordAndOne.schema.place(of: AWordAndOne(number: 63)).dense, 64)
+        compare(AWordAndOne.self, seed: 0x1A7E_0006, rounds: 150)
     }
 
     /// Walks a few states over `Fact` on both implementations, asking the
@@ -252,6 +293,50 @@ final class RichLayoutTests: XCTestCase {
             )
         }
         XCTAssertGreaterThan(asked, rounds * 6, file: file, line: line)
+    }
+
+    // MARK: - Part of a state
+
+    func testKeepingSomeFactsIsTheStateOfThoseFactsOnEveryLayout() {
+        keep(Interleaved.self, seed: 0x4EE9_0001)
+        keep(MostlyFlags.self, seed: 0x4EE9_0002)
+        keep(JustOverAWord.self, seed: 0x4EE9_0003)
+        keep(FlagsAlone.self, seed: 0x4EE9_0004)
+        keep(ExactlyAWord.self, seed: 0x4EE9_0005)
+        keep(AWordAndOne.self, seed: 0x4EE9_0006)
+    }
+
+    /// `keeping`, which the sub-plan cache makes its keys with, against the
+    /// same state written out with the other facts left off.
+    private func keep<Fact: LaidOut>(_: Fact.Type, seed: UInt64, file: StaticString = #filePath, line: UInt = #line) {
+        var generator = PropertyBasedTests.SplitMix64(state: seed)
+        for round in 0..<300 {
+            var values: [Fact: StateValue] = [:]
+            var known: [Fact] = []
+            for _ in 0..<Int.random(in: 0...24, using: &generator) {
+                let fact = Fact(number: Int.random(in: 0..<Fact.size, using: &generator))
+                if values[fact] == nil { known.append(fact) }
+                values[fact] = MixedProblem.value(of: Fact.kind(of: fact.number), &generator)
+            }
+            // About half of what the state knows, and a few facts it may not.
+            var chosen: Set<Fact> = []
+            for fact in known where Bool.random(using: &generator) { chosen.insert(fact) }
+            for _ in 0..<4 { chosen.insert(Fact(number: Int.random(in: 0..<Fact.size, using: &generator))) }
+
+            let state = RichWorldState(values)
+            let kept = state.keeping(RichSelection(chosen))
+            let written = RichWorldState(values.filter { chosen.contains($0.key) })
+            XCTAssertEqual(kept, written, "round \(round)", file: file, line: line)
+            XCTAssertEqual(kept.hashValue, written.hashValue, "round \(round)", file: file, line: line)
+            XCTAssertEqual(
+                exact(Fact.named(kept.values)), exact(Fact.named(values.filter { chosen.contains($0.key) })),
+                "round \(round)", file: file, line: line
+            )
+            XCTAssertEqual(state, RichWorldState(values), "the state it was taken from, round \(round)", file: file, line: line)
+            // Keeping everything, and keeping again, change nothing.
+            XCTAssertEqual(state.keeping(RichSelection(Set(Fact.allCases))), state, file: file, line: line)
+            XCTAssertEqual(kept.keeping(RichSelection(chosen)), kept, file: file, line: line)
+        }
     }
 
     // MARK: - Values

@@ -127,7 +127,7 @@ The suite does not pin the process to a core or control frequency scaling. Four 
 | `goals` | Choosing among 8 goals by priority and by utility, where utility needs one search and where it needs eight. |
 | `generated actions` | `actions:` against `actionsFor:`, and on a `RichWorldState` actions given once against actions built for every state. |
 | `hierarchy` | Expanding a task set with two nested sub-planners, a quarter of whose first plans cannot be expanded: without recovery, with it, with the sub-planner's cost taken from its expansion (`withExpandedCost`), and the top level alone. |
-| `sub-plan cache` | The same hierarchy for a crowd of agents: no cache, a cache keyed by the whole state, a cache keyed by the facts the tasks read. |
+| `sub-plan cache` | The same hierarchy for a crowd of agents: no cache, a cache keyed by the whole state, a cache keyed by the facts the tasks read; and, on a `RichWorldState`, no cache against one keyed by those facts. |
 | `following` | `resumeIndex` where each step depends on the one before and where one action repeats, at 10 and 50 steps; `replayed`. |
 | `agent` | `GOAPAgent.update` when nothing changes (on both representations), when an unrelated fact changes, and with a goal that has no plan under two retry intervals; a whole errand on both representations; `setGoals` with moving priorities. |
 | `crowd` | One frame for 100, 500 and 2000 agents on patrol, each shown its own world and updated: one in four finds its step done, one in four sees an unrelated fact change, two see nothing new, and one in forty plans its next round. |

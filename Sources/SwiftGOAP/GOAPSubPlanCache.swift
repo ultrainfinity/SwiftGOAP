@@ -24,7 +24,8 @@
 /// correct but rarely hits: any fact that differs, relevant or not, makes a
 /// new entry. A narrower projection — keeping only the facts a sub-hierarchy
 /// reads or writes, see `init(capacity:relevantMasks:)` for
-/// `BooleanWorldState` — lets agents that differ in unrelated facts share
+/// `BooleanWorldState` and `init(capacity:relevantFacts:)` for
+/// `RichWorldState` — lets agents that differ in unrelated facts share
 /// entries. It is only correct when it keeps every fact that the
 /// sub-planner's children (their preconditions, effects and `cost(in:)`), its
 /// `subGoal(from:)` and its `childrenFor` closure depend on, all the way down
@@ -385,5 +386,76 @@ extension GOAPSubPlanCache where Primitive.State == BooleanWorldState {
         }
         walk(subPlanner)
         return mask
+    }
+}
+
+extension GOAPSubPlanCache {
+    /// A cache whose entries for a sub-planner named in `relevantFacts` are
+    /// keyed by those facts only, with what they hold; other sub-planners
+    /// are keyed by the whole state. See
+    /// `relevantFacts(of:sampleStates:extra:)`.
+    ///
+    /// A numeric fact in the set is part of the key with its value, so
+    /// agents holding 3 coins and 10 have entries of their own. That is
+    /// what is needed wherever the amount is tested: by a child's
+    /// precondition, a `cost(in:)`, a closure, a sub-goal written by hand.
+    ///
+    /// One case can do without it. Where the sub-hierarchy only adds to a
+    /// number or subtracts from it, and the one condition on it is the
+    /// default sub-goal of a sub-planner that does so — "a coin more than
+    /// there was" — the amount does not change what to do: take the fact
+    /// out of the set and those agents share an entry. The cached steps are
+    /// replayed on the number the agent really has. This leans on the
+    /// arithmetic being exact: next to `Int.max`, or for a real too large to
+    /// differ from itself plus one, "a coin more" can hold without a step,
+    /// and such an agent would be handed the steps all the same.
+    @inlinable
+    public init<Fact>(
+        capacity: Int = 4096, relevantFacts: [String: Set<Fact>]
+    ) where Primitive.State == RichWorldState<Fact> {
+        let selections = relevantFacts.mapValues { RichSelection($0) }
+        self.init(capacity: capacity, projection: { name, state in
+            guard let selection = selections[name] else { return state }
+            return state.keeping(selection)
+        })
+    }
+
+    /// The facts that expanding `subPlanner` can read or write: those its
+    /// children's preconditions and effects name and those its sub-goal
+    /// names, recursively through nested sub-planners.
+    ///
+    /// Children and sub-goals are asked for in every state of `sampleStates`,
+    /// since they may depend on the state: the samples have to cover every
+    /// state in which a `childrenFor` closure gives other children or a
+    /// `subGoal:` closure another goal. For sub-planners with fixed children
+    /// and the default sub-goal one state is enough — one in which every
+    /// number the sub-planners add to or subtract from is known, since the
+    /// default sub-goal applies their effects to it. With no samples there
+    /// is nothing to go by, and the result is every fact.
+    ///
+    /// What cannot be seen this way are the facts a closure *reads* to
+    /// decide: add those any `cost(in:)`, `childrenFor` or `subGoal:` closure
+    /// looks at in `extra`.
+    public static func relevantFacts<Fact>(
+        of subPlanner: GOAPSubPlanner<Primitive>,
+        sampleStates: [RichWorldState<Fact>],
+        extra: Set<Fact> = []
+    ) -> Set<Fact> where Primitive.State == RichWorldState<Fact> {
+        guard !sampleStates.isEmpty else { return Set(Fact.allCases) }
+        var facts = extra
+        var visited: Set<String> = []
+        func walk(_ planner: GOAPSubPlanner<Primitive>) {
+            guard visited.insert(planner.name).inserted else { return }
+            for state in sampleStates {
+                facts.formUnion(planner.subGoal(from: state).conditions.keys)
+                for child in planner.subActions(in: state) {
+                    facts.formUnion(child.preconditions.conditions.keys)
+                    facts.formUnion(child.effects.effects.keys)
+                    if case .subPlanner(let nested) = child { walk(nested) }
+                }
+            }
+        }
+        walk(subPlanner)
+        return facts
     }
 }

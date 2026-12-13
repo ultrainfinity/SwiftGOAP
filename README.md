@@ -374,7 +374,7 @@ let cached = GOAPPlanner<BooleanWorldState>().planHierarchically(
 // cache.statistics.hits, .misses, .hitRate
 ```
 
-The plan is the one you would get without the cache. A sub-planner is looked up by its name and by the part of the state its sub-hierarchy reads or writes, so agents that differ only in facts it ignores share an entry; cached steps are checked against the actual state before they are used, and `statistics.rejections` tells you if the mask is too narrow. The cache is a value: keep one per thread, actor or group of agents, and call `invalidate()` when a sub-planner's children, costs or goal change. It pays where sub-plans take real searching and the same few situations keep coming back; keyed by the whole state, or with every agent in a state of its own, it only adds work.
+The plan is the one you would get without the cache. A sub-planner is looked up by its name and by the part of the state its sub-hierarchy reads or writes, so agents that differ only in facts it ignores share an entry; cached steps are checked against the actual state before they are used, and `statistics.rejections` tells you if the mask is too narrow. Over a `RichWorldState` the cache is made with `init(capacity:relevantFacts:)`, a set of your facts for each sub-planner, which `relevantFacts(of:sampleStates:extra:)` works out the same way. The cache is a value: keep one per thread, actor or group of agents, and call `invalidate()` when a sub-planner's children, costs or goal change. It pays where sub-plans take real searching and the same few situations keep coming back; keyed by the whole state, or with every agent in a state of its own, it only adds work.
 
 ## Performance notes
 
@@ -394,7 +394,7 @@ The repository carries a benchmark suite as a package of its own:
 swift run -c release --package-path Benchmarks
 ```
 
-It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent and a crowd of agents — 75 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
+It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent and a crowd of agents — 77 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
 
 A selection from an Apple M4 (ordinary release build, Swift 6, medians):
 
@@ -424,6 +424,7 @@ The single operations are timed through the `WorldState` protocol, as generic co
 | 20 random problems with `search` instead of `plan` | 6.8 ms |
 | hierarchical plan, two nested sub-planners | 6.4 µs |
 | the same with recovery, through a cache keyed by relevant facts | 4.0 µs |
+| that on a `RichWorldState` of flags: without a cache, and with one | 8.3 µs, 4.7 µs |
 | agent update, world unchanged | 64 ns |
 | agent update, a fact the agent has no use for changed | 0.52 µs |
 | agent errand, 10 actions from first update to goal | 10 µs |
