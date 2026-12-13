@@ -226,6 +226,94 @@ enum Domains {
     )
 }
 
+// MARK: - A state of mixed kinds
+
+/// A trader's errand, in a state that mixes kinds the way a game's does: 30
+/// yes-or-no facts and 6 numbers. Buy goods at home, fly them to market, sell,
+/// fly back — eight steps to a goal that is a sum of money, and the only
+/// plan there is: refuelling on the way would leave too little money.
+///
+/// A flight costs more on a low tank, so the cost of the two flying actions
+/// is read from the state wherever they are tried. The flight home is made
+/// on a low tank, which makes the plan cost 13 and not 12. A dozen chores
+/// can be done at any time and are never part of the plan, but each is cheap
+/// enough to be tried before the plan is found, and they are most of what
+/// the search does: it expands 108 nodes, and would expand 37 without them.
+enum Trade {
+    /// An action whose cost may depend on the fuel left.
+    struct Step: GOAPAction {
+        typealias State = RichWorldState
+
+        let base: Rich
+        let thirsty: Bool
+
+        var name: String { base.name }
+        var cost: Int { base.cost }
+        var preconditions: [String: StateCondition] { base.preconditions }
+        var effects: [String: StateEffect] { base.effects }
+        var minimumCost: Int { base.cost }
+
+        func cost(in state: RichWorldState) -> Int {
+            guard thirsty, let fuel = state.values["fuel"]?.numeric, fuel < 20 else { return base.cost }
+            return base.cost + 1
+        }
+    }
+
+    static let chores = (0..<26).map { "chore\($0)" }
+
+    static let start: RichWorldState = {
+        var values: [String: StateValue] = [
+            "docked": true, "atHome": true, "atMarket": false, "hasCargo": false,
+            "credits": 100, "fuel": 25, "hull": 100, "reputation": 0, "trips": 0, "cargoValue": 0,
+        ]
+        for chore in chores { values[chore] = false }
+        return RichWorldState(values)
+    }()
+
+    static let goal: [String: StateCondition] = [
+        "credits": .greaterThanOrEqual(170), "atHome": .equals(true), "docked": .equals(true),
+    ]
+
+    static let planLength = 8
+
+    static let actions: [Step] = {
+        func step(
+            _ name: String, cost: Int = 1, thirsty: Bool = false,
+            _ needs: [String: StateCondition], _ gives: [String: StateEffect]
+        ) -> Step {
+            Step(base: Rich(name: name, cost: cost, preconditions: needs, effects: gives), thirsty: thirsty)
+        }
+        var all = [
+            step("buyGoods",
+                 ["docked": .equals(true), "atHome": .equals(true), "hasCargo": .equals(false),
+                  "credits": .greaterThanOrEqual(50)],
+                 ["hasCargo": .set(true), "credits": .subtract(50), "cargoValue": .set(120)]),
+            step("undock", ["docked": .equals(true)], ["docked": .set(false)]),
+            step("dock", ["docked": .equals(false)], ["docked": .set(true)]),
+            step("flyToMarket", cost: 3, thirsty: true,
+                 ["docked": .equals(false), "atHome": .equals(true), "fuel": .greaterThanOrEqual(10)],
+                 ["atHome": .set(false), "atMarket": .set(true), "fuel": .subtract(10), "hull": .subtract(1)]),
+            step("flyHome", cost: 3, thirsty: true,
+                 ["docked": .equals(false), "atMarket": .equals(true), "fuel": .greaterThanOrEqual(10)],
+                 ["atMarket": .set(false), "atHome": .set(true), "fuel": .subtract(10), "hull": .subtract(1),
+                  "trips": .add(1)]),
+            step("sellGoods",
+                 ["docked": .equals(true), "atMarket": .equals(true), "hasCargo": .equals(true)],
+                 ["hasCargo": .set(false), "credits": .add(120), "reputation": .add(1), "cargoValue": .set(0)]),
+            step("refuel", cost: 2,
+                 ["docked": .equals(true), "credits": .greaterThanOrEqual(20), "fuel": .lessThanOrEqual(40)],
+                 ["fuel": .add(20), "credits": .subtract(20)]),
+            step("repair", cost: 4,
+                 ["docked": .equals(true), "hull": .lessThan(100), "credits": .greaterThanOrEqual(10)],
+                 ["hull": .set(100), "credits": .subtract(10)]),
+        ]
+        for chore in chores.prefix(12) {
+            all.append(step("do " + chore, cost: 9, [chore: .equals(false)], [chore: .set(true)]))
+        }
+        return all
+    }()
+}
+
 // MARK: - A hierarchy
 
 /// A squad member's task set: take cover, engage, report in. "engage" is a

@@ -122,10 +122,10 @@ The suite does not pin the process to a core or control frequency scaling. Four 
 |---|---|
 | `harness` | What does the loop around a one-operation benchmark cost by itself? |
 | `state` | `satisfies`, `applying`, `heuristicDistance`, hashing and `==`, for both representations, through the protocol and inlined. |
-| `planning` | One `plan` call: a three-step combat plan; chains of 5, 10 and 20 steps; a one-step plan among 10, 30 and 100 actions, and among 30 in a state four times the size; a goal that cannot be reached; an eight-step plan among 72 actions over 40 facts; a numeric crafting problem. |
+| `planning` | One `plan` call: a three-step combat plan; chains of 5, 10 and 20 steps; a one-step plan among 10, 30 and 100 actions, and among 30 in states of 64, 100 and 200 facts; a goal that cannot be reached; an eight-step plan among 72 actions over 40 facts; a trader's errand over 30 flags and 6 numbers with a cost read from the state; a numeric crafting problem. |
 | `problem sets` | 20 random problems with branching searches, some solvable and some not; `plan` on both representations and `search` against `plan`. |
 | `goals` | Choosing among 8 goals by priority and by utility, where utility needs one search and where it needs eight. |
-| `generated actions` | `actions:` against `actionsFor:`. |
+| `generated actions` | `actions:` against `actionsFor:`, and on a `RichWorldState` actions given once against actions built for every state. |
 | `hierarchy` | Expanding a task set with two nested sub-planners, a quarter of whose first plans cannot be expanded: without recovery, with it, with the sub-planner's cost taken from its expansion (`withExpandedCost`), and the top level alone. |
 | `sub-plan cache` | The same hierarchy for a crowd of agents: no cache, a cache keyed by the whole state, a cache keyed by the facts the tasks read. |
 | `following` | `resumeIndex` where each step depends on the one before and where one action repeats, at 10 and 50 steps; `replayed`. |

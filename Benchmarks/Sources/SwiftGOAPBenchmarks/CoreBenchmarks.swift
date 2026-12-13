@@ -265,6 +265,26 @@ func addPlanningBenchmarks(to registry: inout Registry) {
     addPair("fan (1 step of 100 actions)", Domains.fan(100), expecting: 1, to: &registry)
     // … and the same actions in a state four times the size.
     addPair("fan (30 actions, state of 64 facts)", Domains.fan(30, facts: 64), expecting: 1, to: &registry)
+    // … and in states too large for `BooleanWorldState` at all. These have
+    // no Boolean flavour to be read against; read them against the two rows
+    // above, which are the same search over fewer facts.
+    for facts in [100, 200] {
+        let wide = Domains.fan(30, facts: facts).rich
+        let widePlanner = GOAPPlanner<RichWorldState>()
+        registry.add("planning", "fan (30 actions, state of \(facts) facts)", variant: "Rich", unit: "plan",
+                     expansions: { expansions(wide, widePlanner) }, check: {
+            let found = planLength(wide, widePlanner)
+            if found != 1 { return "expected a plan of 1, got \(found)" }
+            // One node, thirty successors, as at any other size of state.
+            let report = widePlanner.search(from: wide.start, goal: wide.goal, actions: wide.actions)
+            return report.statistics.expandedNodes == 1 && report.statistics.generatedNodes == 30
+                ? nil : "expected 1 node expanded and 30 generated, got \(report.statistics)"
+        }) { n in
+            var sum = 0
+            for _ in 0..<n { sum &+= planLength(wide, widePlanner) }
+            return sum
+        }
+    }
     // No plan: every one of the 1024 reachable states is expanded.
     addPair("no plan (1024 states searched)", Domains.exhaustive, expecting: -1, to: &registry)
     // A plan of some length through a wide world: see `Domains.outpost`.
@@ -281,6 +301,30 @@ func addPlanningBenchmarks(to registry: inout Registry) {
     }) { n in
         var sum = 0
         for _ in 0..<n { sum &+= planLength(crafting, richPlanner) }
+        return sum
+    }
+
+    // Booleans and numbers together, and a cost read from the state.
+    let tradePlanner = GOAPPlanner<RichWorldState>()
+    func tradeReport() -> GOAPSearchReport<Trade.Step> {
+        tradePlanner.search(from: Trade.start, goal: Trade.goal, actions: Trade.actions)
+    }
+    registry.add("planning", "trade (30 flags and 6 numbers, cost read from the state)", variant: "Rich", unit: "plan",
+                 expansions: { tradeReport().statistics.expandedNodes }, check: {
+        guard let plan = tradeReport().plan else { return "no plan: \(tradeReport())" }
+        if plan.count != Trade.planLength { return "expected \(Trade.planLength) steps, got \(plan.actions.map(\.name))" }
+        // The second flight is made on a low tank and is charged for it.
+        if plan.totalCost != 13 || plan.actions.reduce(0, { $0 + $1.cost }) != 12 {
+            return "expected a cost of 13, one of it for a low tank; got \(plan.totalCost)"
+        }
+        // The search this row times, and no other.
+        let nodes = tradeReport().statistics.expandedNodes
+        return nodes == 108 ? nil : "expected 108 nodes expanded, got \(nodes)"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n {
+            sum &+= tradePlanner.plan(from: Trade.start, goal: Trade.goal, actions: Trade.actions)?.count ?? -1
+        }
         return sum
     }
 
@@ -449,8 +493,9 @@ func addSelectionBenchmarks(to registry: inout Registry) {
     }
 
     // The first row is planning/chain (10 steps)/Boolean again, here as the
-    // figure the other two are read against.
-    registry.group("generated actions", "the 10-step chain, with the actions given three ways")
+    // figure the next two are read against; the two Rich rows are read
+    // against each other.
+    registry.group("generated actions", "the 10-step chain, with the actions given three ways, and given and built per state on a RichWorldState")
     let chain = Domains.chain(10).flat
     registry.add("generated actions", "chain (10 steps)", variant: "actions: array", unit: "plan") { n in
         var sum = 0
@@ -477,6 +522,45 @@ func addSelectionBenchmarks(to registry: inout Registry) {
             sum &+= planner.plan(from: chain.start, goal: chain.goal, actionsFor: { state in
                 (0..<10).filter { state.get($0) == true && state.get($0 + 1) == false }.map { chain.actions[$0] }
             })?.count ?? -1
+        }
+        return sum
+    }
+
+    // The same on a `RichWorldState`: every expanded state has its actions
+    // made for it, conditions and effects included, so what building those
+    // costs is in the figure.
+    let richChain = Domains.chain(10).rich
+    let richPlanner = GOAPPlanner<RichWorldState>()
+    let keys = (0...10).map { "f\($0)" }
+    let names = (0..<10).map { "step\($0)" }
+    func stepsBuilt(for state: RichWorldState) -> [Rich] {
+        var built: [Rich] = []
+        for step in 0..<10 where state.values[keys[step]] == .bool(true) && state.values[keys[step + 1]] == .bool(false) {
+            built.append(Rich(
+                name: names[step],
+                preconditions: [keys[step]: .equals(true), keys[step + 1]: .equals(false)],
+                effects: [keys[step + 1]: .set(true)]
+            ))
+        }
+        return built
+    }
+    // What the search itself costs on this state, with the actions made
+    // once: the row below is read against this one.
+    registry.add("generated actions", "chain (10 steps)", variant: "actions: array, Rich", unit: "plan") { n in
+        var sum = 0
+        for _ in 0..<n {
+            sum &+= richPlanner.plan(from: richChain.start, goal: richChain.goal, actions: richChain.actions)?.count ?? -1
+        }
+        return sum
+    }
+    registry.add("generated actions", "chain (10 steps)", variant: "actionsFor: built per state, Rich", unit: "plan", check: {
+        let report = richPlanner.search(from: richChain.start, goal: richChain.goal, actionsFor: stepsBuilt)
+        if report.plan?.count != 10 { return "expected 10 steps" }
+        return report.statistics.expandedNodes == 10 ? nil : "expected 10 nodes expanded, got \(report.statistics)"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n {
+            sum &+= richPlanner.plan(from: richChain.start, goal: richChain.goal, actionsFor: stepsBuilt)?.count ?? -1
         }
         return sum
     }
