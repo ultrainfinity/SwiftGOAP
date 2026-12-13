@@ -42,6 +42,8 @@ Then depend on the `SwiftGOAP` product:
 .target(name: "MyGame", dependencies: ["SwiftGOAP"])
 ```
 
+Requires Swift 6.0+ (Xcode 16+). The platforms the library runs on are unchanged: iOS 13, macOS 10.15, tvOS 13, watchOS 6, and Linux.
+
 This README describes `main`. Release 0.1.0 has the planner, both world states, goals and dynamic costs and action sets; hierarchical planning, the sub-plan cache, search diagnostics, `minimumCost`, plan following and `GOAPAgent` come with the next release — see the [changelog](CHANGELOG.md). To use them before that, depend on `branch: "main"` instead of `from: "0.1.0"`.
 
 ## Quick start: combat AI with `BooleanWorldState`
