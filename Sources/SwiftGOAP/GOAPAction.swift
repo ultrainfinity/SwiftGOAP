@@ -269,7 +269,8 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     /// real costs instead of declared ones. Each cost lookup runs a search of
     /// its own, once per state in which the level considers the sub-planner,
     /// so reserve it for small sub-hierarchies or wrap only the composites
-    /// whose declared cost can't be trusted.
+    /// whose declared cost can't be trusted. Those searches do not go through
+    /// a `GOAPSubPlanCache`; the expansion that follows them does.
     public func withExpandedCost(
         using planner: GOAPPlanner<State>,
         maxDepth: Int = 16
