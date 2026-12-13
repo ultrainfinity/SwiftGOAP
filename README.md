@@ -334,6 +334,21 @@ Expanding the whole tree up front is one style; the other is lazy. Because `GOAP
 
 Each level is planned from what its sub-planners declare, so a plan can stop working once they are expanded. Pass `recovery: .replan(maxAttempts:)` and the rest of that level is planned again from the state actually reached, routing around a sub-planner that could not be expanded. The containing level picks its route by a sub-planner's cost: give it a `dynamicCost:` closure, or call `withExpandedCost(using:)` to charge what its sub-plan really costs. `childrenFor:` and `planHierarchically(from:goal:tasksFor:)` generate tasks per state, and `planHierarchically(from:goals:tasks:selectingBy:)` chooses between several goals.
 
+Agents that plan again and again keep expanding the same sub-planners. A `GOAPSubPlanCache` remembers those expansions:
+
+```swift
+var cache = GOAPSubPlanCache<Prim>(relevantMasks: [
+    "engage": GOAPSubPlanCache.relevantMask(of: engage, sampleStates: [start]),
+])
+
+let cached = GOAPPlanner<BooleanWorldState>().planHierarchically(
+    from: start, goal: goal, tasks: tasks, cache: &cache
+)
+// cache.statistics.hits, .misses, .hitRate
+```
+
+The plan is the one you would get without the cache. A sub-planner is looked up by its name and by the part of the state its sub-hierarchy reads or writes, so agents that differ only in facts it ignores share an entry; cached steps are checked against the actual state before they are used, and `statistics.rejections` tells you if the mask is too narrow. The cache is a value: keep one per thread, actor or group of agents, and call `invalidate()` when a sub-planner's children, costs or goal change. It pays where sub-plans take real searching and the same few situations keep coming back; keyed by the whole state, or with every agent in a state of its own, it only adds work.
+
 ## Performance notes
 
 - `BooleanWorldState` operations are single 64-bit ALU ops. Plans of 5–10 actions over a dozen action types resolve in tens of microseconds.
