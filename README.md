@@ -20,6 +20,7 @@ That means you can change the world, add new actions, or shift the agent's goals
   - `RichWorldState` — `[String: StateValue]` with bool / int / double / string values, supporting numeric conditions (`>=`, `<`, etc.) and effects (`add`, `subtract`).
 - **A\* planner** with closed-set optimisation, optimal-cost search, and a configurable expansion cap.
 - **Hierarchical planning.** Composite actions (`GOAPSubPlanner`) that are an action and a planner at once — a single step at the top level, a sub-plan of `GOAPTask` children beneath, with the sub-goal defaulting to the composite's own `effects`. Expand lazily with `refine` as execution reaches each composite, or the whole tree up front with `planHierarchically`.
+- **An agent that runs the plans.** `GOAPAgent` decides each frame which action should be running, from the world as you observe it: it follows the plan, notices when the world jumps ahead or falls back, plans again only when it has to, switches goals, routes around failed actions and resists flicker — as a plain `Sendable` value that never calls into your code.
 - **Search diagnostics.** `search` returns the plan together with everything the search found out: whether a missing plan means the goal is unreachable or the node limit was hit, how much work it took, how near the goal the actions get, and which actions never became applicable.
 - **`GOAPPlan` value type** carrying the action sequence, total cost, and the full trajectory of intermediate states.
 - **Type-safe facts.** `BooleanWorldState` accepts any `RawRepresentable` whose `RawValue` is `Int`, so you can use enums instead of magic indices.
@@ -208,6 +209,31 @@ case let index?:
 `resumeIndex(from:goal:)` returns the latest point from which the rest of the plan, carried out from the observed state, still reaches the goal. It moves forward as actions complete, jumps ahead when the world gets there without the agent (someone hands over a loaded gun), and falls back when progress is undone. It returns `nil` when the world has drifted too far (a door closed, the ammo is gone) — the moment to plan again. No search runs. The check replays remainders of the plan with `satisfies` and `applying`: a number of calls that grows with the plan's length when each step needs what the one before it delivers, and with its square when later steps could already run in the observed state, as in a plan that repeats one action. That is microseconds for the plans GOAP usually produces; for one of hundreds of steps, call it when the observed state has changed rather than on every frame. The observed state has to hold every fact the remaining effects touch — an `.add` to a fact that is missing is a programmer error for `RichWorldState`, here as in planning.
 
 `plan.replayed(from:startingAt:)` re-simulates what is left from the observed state, which gives its real trajectory and, through `totalCost`, its real remaining cost. `plan.states` holds the trajectory predicted when the plan was made: the start state, every intermediate state, and the goal-satisfying final state. Handy for visualisation and debugging.
+
+## Running an agent
+
+`GOAPAgent` does that bookkeeping for you, and the rest of an agent's life with it: several goals, re-planning, failed actions. It is a value that never calls into your code — hand it the world as you observe it, and it tells you what to stop, what to begin and what to carry on with.
+
+```swift
+var agent = GOAPAgent(goals: [stayFed, patrol], actions: actions)
+
+// Each frame:
+let update = agent.update(observing: world.state)
+if let ended = update.ended     { stop(ended.action, ended.reason) }
+if let started = update.started { begin(started) }
+if let current = update.current { perform(current) }
+
+// When an action cannot be carried out and the world looks no different for it:
+agent.reportFailure(of: action)
+```
+
+- **The world is yours.** The agent keeps no model of the world; it never applies an effect to anything. An action ends when the observed world no longer needs it, so the agent moves on as work shows up, skips ahead when the world gets there by itself, falls back when progress is undone, and replaces its plan only when nothing left of it fits. A new plan that begins with the action already running does not restart it, so a goal can change without any action event; `update.goalChanged` says when it does.
+- **Goals are conditions to keep true.** A goal that holds is never pursued. The agent works on the best unsatisfied goal it can plan for, and looks again when the world changes: under `.priority` a strictly more important goal takes over; under `.maxUtility` one that beats the running goal's priority less its *remaining* cost. Call `setGoals` every frame if priorities depend on the world: plans already found are scored again, and no search runs because a priority moved.
+- **Failure is yours to report.** A failed action is left out of the plans for a while (doubling with each failure in a row, up to a ceiling you set), so the agent routes around it instead of planning straight back into it.
+- **The same question is not asked twice.** An unchanged world costs one state comparison per update, whether the agent is running, idle or stuck. The answer of the last search for a goal stands while the world, the actions, the planner and the bans are what they were. When only the world moved, a goal is searched again no more often than `retryInterval`, and a plan that still fits keeps standing for its goal that long; a goal that takes over is always planned for afresh first. `agent.diagnostics` keeps the `GOAPSearchReport` of every search that found no plan, and `update.search` says why a search ran.
+- **Time is yours too.** There is no clock: `update(observing:elapsed:)` adds what you pass to the agent's time. `inertia` keeps an action for a minimum time whatever the world says, so flickering facts do not make the agent twitch.
+
+Because the agent only returns values, it lives wherever you put it — a `@MainActor` view model, a SpriteKit scene, an actor. Actions and goals are identified by `name`, so give each a distinct one. The DocC article "Running an Agent" covers all of this in detail.
 
 ## When there is no plan
 
