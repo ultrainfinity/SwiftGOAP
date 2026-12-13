@@ -34,6 +34,11 @@ playground.xcworkspace
 # The link-check package under Tests/ resolves the root package by path.
 Tests/NoFoundationLinkCheck/Package.resolved
 
+# The benchmark package resolves the root package by path too. Results saved
+# with --json belong to the machine they were made on.
+Benchmarks/Package.resolved
+Benchmarks/*.json
+
 # Locally generated DocC output — CI rebuilds and deploys to GitHub Pages.
 docs/
 

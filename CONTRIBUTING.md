@@ -21,10 +21,22 @@ swift test --filter PropertyBasedTests                  # 300 random problems
 swift test --filter PerformanceTests                    # XCTMeasure baselines (macOS only)
 swift build -Xswiftc -strict-concurrency=complete       # Swift 6 concurrency check
 swift package generate-documentation --target SwiftGOAP  # the DocC catalog builds without warnings
+swift run --package-path Benchmarks SwiftGOAPBenchmarks --smoke   # every benchmark's scenario holds, and the measuring code works
 swift run --package-path Tests/NoFoundationLinkCheck     # a client without Foundation links and runs
 ```
 
 The CI runs the full matrix on every PR — `macOS-15` + `swift:6.0` Linux container, both in debug and release. The Linux job also builds and runs `Tests/NoFoundationLinkCheck`, a client package that never imports Foundation: there such an executable links only the standard library, so a call into libm from SwiftGOAP shows up as a link error. The test target cannot show it, because XCTest brings Foundation along.
+
+## Performance
+
+A change to the planner, the states, the cache or the agent should come with numbers. Record them on `main`, then compare on your branch, on the same machine with nothing else busy:
+
+```bash
+swift run -c release --package-path Benchmarks SwiftGOAPBenchmarks --json Benchmarks/before.json
+swift run -c release --package-path Benchmarks SwiftGOAPBenchmarks --compare Benchmarks/before.json
+```
+
+The comparison calls a benchmark slower or faster only when the samples of the two runs back it, and lists as unclear one whose median moved without that — measure those again before reading anything into them. A nanosecond-scale row can also move by a few percent just because the binary was rebuilt. [Benchmarks/README.md](Benchmarks/README.md) says how the suite measures, what its numbers do not say, and how to add a benchmark.
 
 ## Code style
 
