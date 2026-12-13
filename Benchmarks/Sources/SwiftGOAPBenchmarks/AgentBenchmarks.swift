@@ -1,0 +1,385 @@
+import SwiftGOAP
+
+// MARK: - Hierarchies and the sub-plan cache
+
+func addHierarchyBenchmarks(to registry: inout Registry) {
+    registry.group(
+        "hierarchy",
+        "planHierarchically over a four-task set with two nested sub-planners; a quarter of the first plans cannot be expanded"
+    )
+
+    let planner = GOAPPlanner<BooleanWorldState>()
+    let tasks = Squad.tasks
+    let goal = Squad.goal
+    // Every situation the tasks tell apart, met over and over.
+    let members = (0..<Squad.situations).map { Squad.member($0) }
+    let mask = Squad.situations - 1
+    let recovering = GOAPHierarchyRecovery.replan(maxAttempts: 3)
+
+    func length(_ result: Result<GOAPHierarchicalPlan<Flat>, GOAPHierarchyError>) -> Int {
+        (try? result.get().flattened.count) ?? -1
+    }
+    // Without recovery the members who cannot engage get no plan, and only
+    // they; with it everyone gets one, theirs by the dearer route.
+    let recoveryMatters: () -> String? = {
+        for member in members {
+            let plain = planner.planHierarchically(from: member, goal: goal, tasks: tasks)
+            let recovered = planner.planHierarchically(from: member, goal: goal, tasks: tasks, recovery: recovering)
+            guard let plan = try? recovered.get() else { return "a member has no plan even with recovery" }
+            if Squad.canEngage(member) != (length(plain) > 0) { return "a plan failed, or held, where it should not" }
+            let names = plan.flattened.actions.map(\.name)
+            if names.contains("callSupport") == Squad.canEngage(member) { return "support called by the wrong members" }
+        }
+        let stranded = members.filter { !Squad.canEngage($0) }.count
+        return stranded * 4 == members.count ? nil : "\(stranded) of \(members.count) members cannot engage"
+    }
+
+    registry.add("hierarchy", "expand the whole tree", variant: "recovery: .none", unit: "plan", check: recoveryMatters) { n in
+        var sum = 0
+        for i in 0..<n {
+            sum &+= length(planner.planHierarchically(from: members[i & mask], goal: goal, tasks: tasks))
+        }
+        return sum
+    }
+    registry.add("hierarchy", "expand the whole tree", variant: "recovery: .replan(3)", unit: "plan") { n in
+        var sum = 0
+        for i in 0..<n {
+            sum &+= length(planner.planHierarchically(from: members[i & mask], goal: goal, tasks: tasks, recovery: recovering))
+        }
+        return sum
+    }
+
+    // The top level alone, with "engage" as one opaque action: the part of a
+    // hierarchical plan no cache can take away.
+    registry.add("hierarchy", "top level only (no expansion)", unit: "plan") { n in
+        var sum = 0
+        for i in 0..<n {
+            sum &+= planner.plan(from: members[i & mask], goal: goal, actions: tasks)?.count ?? -1
+        }
+        return sum
+    }
+
+    // The cache. Each iteration plans for a squad member nobody has seen
+    // before: the situation recurs, the facts the tasks ignore never do. The
+    // caches are created once and stay warm, as they would in a game. Plans
+    // are made with recovery, so that every member gets one and the cache
+    // is asked for expansions that failed as well as ones that worked.
+    registry.group("sub-plan cache", "the same hierarchy with recovery, for a crowd whose members differ in facts the tasks ignore")
+
+    final class Counter {
+        var next = 0
+    }
+
+    let cachedAgrees: () -> String? = {
+        var cache = GOAPSubPlanCache<Flat>(relevantMasks: Squad.masks)
+        for index in 0..<2_000 {
+            let member = Squad.member(index)
+            let cached = planner.planHierarchically(from: member, goal: goal, tasks: tasks, recovery: recovering, cache: &cache)
+            let plain = planner.planHierarchically(from: member, goal: goal, tasks: tasks, recovery: recovering)
+            guard let found = try? cached.get().flattened, let expected = try? plain.get().flattened else {
+                return "member \(index) has no plan"
+            }
+            if found.actions.map(\.name) != expected.actions.map(\.name) || found.states != expected.states {
+                return "the cached plan for member \(index) differs from the uncached one"
+            }
+        }
+        if cache.statistics.rejections != 0 { return "\(cache.statistics.rejections) cached plans did not fit" }
+        return cache.statistics.hitRate > 0.8 ? nil : "hit rate \(cache.statistics.hitRate)"
+    }
+
+    let noCache = Counter()
+    registry.add("sub-plan cache", "plan for the next member", variant: "no cache", unit: "plan", repeatable: false) { n in
+        var sum = 0
+        for _ in 0..<n {
+            sum &+= length(planner.planHierarchically(
+                from: Squad.member(noCache.next), goal: goal, tasks: tasks, recovery: recovering))
+            noCache.next &+= 1
+        }
+        return sum
+    }
+
+    final class Cached {
+        var cache: GOAPSubPlanCache<Flat>
+        var next = 0
+        init(_ cache: GOAPSubPlanCache<Flat>) { self.cache = cache }
+    }
+
+    // Nothing recurs, so every expansion is a miss and an insertion, and a
+    // full cache evicts a quarter of itself at a time, which costs a great
+    // deal more than an insertion. A sample has to span several evictions
+    // to show what a plan costs on average, so it is long: the one
+    // benchmark here whose samples run well past the usual length.
+    let wholeState = Cached(GOAPSubPlanCache<Flat>())
+    registry.add("sub-plan cache", "plan for the next member", variant: "cache keyed by the whole state", unit: "plan",
+                 repeatable: false, minimumIterations: 4096) { n in
+        var sum = 0
+        for _ in 0..<n {
+            sum &+= length(planner.planHierarchically(
+                from: Squad.member(wholeState.next), goal: goal, tasks: tasks, recovery: recovering, cache: &wholeState.cache))
+            wholeState.next &+= 1
+        }
+        return sum
+    }
+
+    let masked = Cached(GOAPSubPlanCache<Flat>(relevantMasks: Squad.masks))
+    registry.add("sub-plan cache", "plan for the next member", variant: "cache keyed by relevant facts", unit: "plan",
+                 repeatable: false, check: cachedAgrees) { n in
+        var sum = 0
+        for _ in 0..<n {
+            sum &+= length(planner.planHierarchically(
+                from: Squad.member(masked.next), goal: goal, tasks: tasks, recovery: recovering, cache: &masked.cache))
+            masked.next &+= 1
+        }
+        return sum
+    }
+}
+
+// MARK: - Following a plan
+
+func addFollowingBenchmarks(to registry: inout Registry) {
+    registry.group("following", "GOAPPlan.resumeIndex and replayed, asked from the middle of a plan")
+
+    func plan(of actions: [Rich], from start: RichWorldState) -> GOAPPlan<Rich> {
+        var states = [start]
+        for action in actions { states.append(states[states.count - 1].applying(action.effects)) }
+        return GOAPPlan(actions: actions, states: states)
+    }
+
+    for length in [10, 50] {
+        // Each step needs what the one before it delivers.
+        let steps = (0..<length).map {
+            Rich(name: "step\($0)", preconditions: ["step": .equals(.integer($0))], effects: ["step": .set(.integer($0 + 1))])
+        }
+        let chain = plan(of: steps, from: RichWorldState(["step": 0]))
+        let goal: [String: StateCondition] = ["step": .equals(.integer(length))]
+        let halfway = RichWorldState(["step": .integer(length / 2)])
+
+        registry.add("following", "resumeIndex, dependent steps", variant: "\(length) steps", unit: "call", check: {
+            chain.resumeIndex(from: halfway, goal: goal) == length / 2 ? nil : "wrong index"
+        }) { n in
+            var sum = 0
+            for _ in 0..<n { sum &+= chain.resumeIndex(from: halfway, goal: goal) ?? -1 }
+            return sum
+        }
+    }
+
+    for length in [10, 50] {
+        // One action repeated: every remainder can run, so every one is
+        // replayed to its end. The case the documentation calls quadratic.
+        let drink = Rich(name: "drink", preconditions: [:], effects: ["water": .add(1)])
+        let drinks = plan(of: Array(repeating: drink, count: length), from: RichWorldState(["water": 0]))
+        let goal: [String: StateCondition] = ["water": .greaterThanOrEqual(Double(length))]
+        let halfway = RichWorldState(["water": .integer(length / 2)])
+
+        registry.add("following", "resumeIndex, one action repeated", variant: "\(length) steps", unit: "call", check: {
+            drinks.resumeIndex(from: halfway, goal: goal) == length / 2 ? nil : "wrong index"
+        }) { n in
+            var sum = 0
+            for _ in 0..<n { sum &+= drinks.resumeIndex(from: halfway, goal: goal) ?? -1 }
+            return sum
+        }
+    }
+
+    let chain = Domains.chain(10).flat
+    let found = GOAPPlanner<BooleanWorldState>().plan(from: chain.start, goal: chain.goal, actions: chain.actions)!
+    let middle = found.states[5]
+    registry.add("following", "replayed (5 steps left of 10)", variant: "Boolean", unit: "call") { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= found.replayed(from: middle, startingAt: 5)?.count ?? -1 }
+        return sum
+    }
+}
+
+// MARK: - The agent
+
+func addAgentBenchmarks(to registry: inout Registry) {
+    registry.group("agent", "GOAPAgent.update, and a whole errand from first update to goal")
+
+    // A guard: stay fed, patrol, with a chain of ten steps to walk for the
+    // patrol. Facts: 0…10 the patrol's waypoints, 11=fed, 12=hasFood,
+    // 20=something nobody asks about.
+    let patrolSteps = Domains.chain(10).flat.actions
+    let eat = Flat(name: "eat", preconditions: .facts([(11, false), (12, true)]), effects: .facts([(11, true)]))
+    let actions = patrolSteps + [eat]
+    let patrol = GOAPGoal<BooleanWorldState>(name: "patrol", conditions: .facts([(10, true)]), priority: 1)
+    let stayFed = GOAPGoal<BooleanWorldState>(name: "stayFed", conditions: .facts([(11, true)]), priority: 10)
+
+    func world(tick: Bool = false, fed: Bool = true, food: Bool = false) -> BooleanWorldState {
+        BooleanWorldState.facts(
+            (0...10).map { ($0, $0 == 0) } + [(11, fed), (12, food), (20, tick)]
+        )
+    }
+
+    final class Holder {
+        var agent: GOAPAgent<Flat>
+        var flip = false
+        init(_ agent: GOAPAgent<Flat>) { self.agent = agent }
+    }
+
+    func running(_ agent: GOAPAgent<Flat>) -> Holder {
+        let holder = Holder(agent)
+        holder.agent.update(observing: world())
+        return holder
+    }
+    let isRunning: (Holder) -> () -> String? = { holder in
+        { holder.agent.status == .running ? nil : "the agent is \(holder.agent.status), not running" }
+    }
+
+    // Nothing moves: what an update costs when there is nothing to decide.
+    let steady = running(GOAPAgent(goals: [stayFed, patrol], actions: actions))
+    let still = world()
+    registry.add("agent", "update, world unchanged", variant: "plan running", unit: "update", check: isRunning(steady)) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= steady.agent.update(observing: still).current == nil ? 0 : 1 }
+        return sum
+    }
+
+    let hungry = world(fed: false)
+    let stuck = Holder(GOAPAgent(goals: [stayFed], actions: [eat]))
+    stuck.agent.update(observing: hungry)
+    registry.add("agent", "update, world unchanged", variant: "stuck", unit: "update", check: {
+        stuck.agent.status == .stuck ? nil : "the agent is \(stuck.agent.status), not stuck"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= stuck.agent.update(observing: hungry).current == nil ? 0 : 1 }
+        return sum
+    }
+
+    // The same patrol over a RichWorldState: what the agent's own
+    // bookkeeping — comparing what it is shown with what it saw last,
+    // checking the plan still fits — costs on the dearer kind of state.
+    let richChain = Domains.chain(10).rich
+    let richPatrol = GOAPGoal<RichWorldState>(name: "patrol", conditions: richChain.goal, priority: 1)
+    final class RichHolder {
+        var agent: GOAPAgent<Rich>
+        init(_ agent: GOAPAgent<Rich>) { self.agent = agent }
+    }
+    let richSteady = RichHolder(GOAPAgent(goals: [richPatrol], actions: richChain.actions))
+    richSteady.agent.update(observing: richChain.start)
+    // Equal to what the agent saw, but not the same storage: the comparison
+    // has to look at the contents, as it would with a fresh observation.
+    let richStill = Domains.chain(10).rich.start
+    registry.add("agent", "update, world unchanged", variant: "plan running, Rich state", unit: "update", check: {
+        richSteady.agent.status == .running ? nil : "the agent is \(richSteady.agent.status), not running"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= richSteady.agent.update(observing: richStill).current == nil ? 0 : 1 }
+        return sum
+    }
+
+    // A fact no goal or action mentions flips on every update: the agent
+    // has to look again each time, and finds nothing to change.
+    let even = world(tick: false)
+    let odd = world(tick: true)
+    let ticking = running(GOAPAgent(goals: [stayFed, patrol], actions: actions))
+    registry.add("agent", "update, unrelated fact changing", variant: "nothing else to do", unit: "update",
+                 check: isRunning(ticking)) { n in
+        var sum = 0
+        for _ in 0..<n {
+            ticking.flip.toggle()
+            sum &+= ticking.agent.update(observing: ticking.flip ? odd : even).current == nil ? 0 : 1
+        }
+        return sum
+    }
+
+    // The same, with a more important goal that has no plan (the guard is
+    // hungry and has no food). With the default policy that goal is searched
+    // for again on every change; a retry interval puts most of those off.
+    let hungryEven = world(tick: false, fed: false)
+    let hungryOdd = world(tick: true, fed: false)
+    func hungryAgent(_ policy: GOAPAgentPolicy) -> Holder {
+        let holder = Holder(GOAPAgent(goals: [stayFed, patrol], actions: actions, policy: policy))
+        holder.agent.update(observing: hungryEven)
+        return holder
+    }
+    let eager = hungryAgent(GOAPAgentPolicy())
+    registry.add("agent", "update, unrelated fact changing", variant: "a goal has no plan, retry 1",
+                 unit: "update", check: isRunning(eager)) { n in
+        var sum = 0
+        for _ in 0..<n {
+            eager.flip.toggle()
+            sum &+= eager.agent.update(observing: eager.flip ? hungryOdd : hungryEven).current == nil ? 0 : 1
+        }
+        return sum
+    }
+    let patient = hungryAgent(GOAPAgentPolicy(retryInterval: 60))
+    registry.add("agent", "update, unrelated fact changing", variant: "a goal has no plan, retry 60",
+                 unit: "update", check: isRunning(patient)) { n in
+        var sum = 0
+        for _ in 0..<n {
+            patient.flip.toggle()
+            sum &+= patient.agent.update(observing: patient.flip ? hungryOdd : hungryEven).current == nil ? 0 : 1
+        }
+        return sum
+    }
+
+    // An errand from nothing to done: a new agent, one search, ten actions
+    // carried out by a world that does what it is told.
+    func errand<State: WorldState>(_ goal: GOAPGoal<State>, _ actions: [BasicAction<State>], from start: State) -> Int {
+        var agent = GOAPAgent(goals: [goal], actions: actions)
+        var state = start
+        var steps = 0
+        for _ in 0..<40 {
+            guard let action = agent.update(observing: state).current else { break }
+            state = state.applying(action.effects)
+            steps += 1
+        }
+        return agent.status == .idle && agent.diagnostics.searchCount == 1 ? steps : -1
+    }
+    let errandStart = world()
+    registry.add("agent", "errand (10 actions to the goal)", variant: "Boolean", unit: "errand", check: {
+        let steps = errand(patrol, patrolSteps, from: errandStart)
+        return steps == 10 ? nil : "the errand took \(steps) steps, or more than one search"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= errand(patrol, patrolSteps, from: errandStart) }
+        return sum
+    }
+    registry.add("agent", "errand (10 actions to the goal)", variant: "Rich", unit: "errand", check: {
+        let steps = errand(richPatrol, richChain.actions, from: richChain.start)
+        return steps == 10 ? nil : "the errand took \(steps) steps, or more than one search"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= errand(richPatrol, richChain.actions, from: richChain.start) }
+        return sum
+    }
+
+    // Eight goals whose priorities are set anew on every update, chosen by
+    // utility: the plans are found once and re-scored after that.
+    let reach = (0..<8).map {
+        Flat(name: "reach\($0)", cost: 2, preconditions: .facts([($0, false)]), effects: .facts([($0, true)]))
+    }
+    func goals(favourite: Int) -> [GOAPGoal<BooleanWorldState>] {
+        (0..<8).map {
+            GOAPGoal(name: "goal\($0)", conditions: .facts([($0, true)]), priority: $0 == favourite ? 100 : 10 + $0)
+        }
+    }
+    let goalSets = (0..<8).map { goals(favourite: $0) }
+    let nothingDone = BooleanWorldState.facts((0..<8).map { ($0, false) })
+    final class Chooser {
+        var agent: GOAPAgent<Flat>
+        var turn = 0
+        init(_ agent: GOAPAgent<Flat>) { self.agent = agent }
+    }
+    let chooser = Chooser(GOAPAgent(goals: goalSets[0], actions: reach, strategy: .maxUtility))
+    chooser.agent.update(observing: nothingDone)
+    registry.add("agent", "setGoals, then update (8 goals)", variant: "priorities moved", unit: "update", check: {
+        var probe = GOAPAgent(goals: goalSets[0], actions: reach, strategy: .maxUtility)
+        probe.update(observing: nothingDone)
+        let searches = probe.diagnostics.searchCount
+        for turn in 1..<24 {
+            probe.setGoals(goalSets[turn & 7])
+            if probe.update(observing: nothingDone).goal?.name != "goal\(turn & 7)" { return "the favourite goal was not chosen" }
+        }
+        // The point of the benchmark: plans are found once and re-scored.
+        return probe.diagnostics.searchCount == searches ? nil : "the agent searched again after the first update"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n {
+            chooser.turn = (chooser.turn + 1) & 7
+            chooser.agent.setGoals(goalSets[chooser.turn])
+            sum &+= chooser.agent.update(observing: nothingDone).goal?.priority ?? -1
+        }
+        return sum
+    }
+}

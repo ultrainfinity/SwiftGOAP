@@ -357,9 +357,57 @@ The plan is the one you would get without the cache. A sub-planner is looked up 
 - The A\* loop uses a closed set with reopen-on-better-g, so stale frontier entries are discarded immediately instead of re-expanded.
 - The `GOAPPlanner.maxNodes` cap (default 10,000) protects against runaway searches if your action set has bad cycles or your heuristic is too weak. `search` reports `.nodeLimitReached` when the cap, rather than the goal, is what stopped it.
 - The default heuristic counts unsatisfied facts. It is fast and produces sensible plans, but is not strictly admissible when one action satisfies multiple facts at once. In rare cases the returned plan may be one action longer than truly optimal — the standard GOAP trade-off.
-- The planner is generic over your state and action types, and across a module boundary that generic code is not specialised for them unless you ask. Building with cross-module optimization — `swift build -c release -Xswiftc -cross-module-optimization` — made planning about five times faster on a benchmark of 60 random problems with 24 actions each (52 ms against 10 ms on Apple Silicon). Measure with your own domain.
-- `search` costs more than `plan`, because it keeps track of every action by name: about a quarter more on the same benchmark, and twice as much once cross-module optimization has made everything else cheap. Use `plan` where the report is not needed.
-- A `GOAPAgent` update in an unchanged world costs one state comparison, and the agent searches only when something a search depends on has moved. For hierarchies planned over and over, a `GOAPSubPlanCache` keyed by the facts each sub-planner reads replaces most sub-plan searches with a lookup; keyed by the whole state it only adds work.
+- The planner and the agent are generic over your state and action types, and across a module boundary that generic code is not specialised for them unless you ask. Building with cross-module optimization — `swift build -c release -Xswiftc -cross-module-optimization` — makes planning with `BooleanWorldState` four to six times faster and an agent update four to eighteen times faster on the [benchmark suite](#benchmarks). It does much less for `RichWorldState` (1.1–1.7×), whose time goes into its dictionary, and nothing for choosing among several goals with `plan(from:goals:actions:selectingBy:)`. Measure with your own domain.
+- `search` costs more than `plan`, because it keeps track of every action by name: about a fifth more on a set of random problems, and twice as much once cross-module optimization has made everything else cheap. Use `plan` where the report is not needed.
+- A `GOAPAgent` update in an unchanged world makes no search and costs under a microsecond, and the agent searches only when something a search depends on has moved. For hierarchies planned over and over, a `GOAPSubPlanCache` keyed by the facts each sub-planner reads replaces most sub-plan searches with a lookup; keyed by the whole state it only adds work.
+
+## Benchmarks
+
+The repository carries a benchmark suite as a package of its own:
+
+```bash
+swift run -c release --package-path Benchmarks
+```
+
+It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following and the agent — 66 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
+
+A selection from an Apple M4 (release build, Swift 6, medians):
+
+| | `BooleanWorldState` | `RichWorldState` | |
+|---|---:|---:|---:|
+| `satisfies`, 2 conditions | 2.5 ns | 53 ns | 21× |
+| `applying`, 2 effects | 1.7 ns | 174 ns | 100× |
+| `heuristicDistance`, 4 conditions | 1.7 ns | 112 ns | 67× |
+| hash | 17 ns | 233 ns | 14× |
+| plan, 3 steps of 5 actions | 8.7 µs | 19 µs | 2.2× |
+| plan, chain of 10 steps | 14 µs | 49 µs | 3.6× |
+| plan, 1 step of 30 actions, state of 16 facts | 20 µs | 103 µs | 5.3× |
+| the same, state of 64 facts | 20 µs | 301 µs | 15× |
+| plan, 8 steps of 72 actions, state of 40 facts | 3.1 ms | 30 ms | 9.5× |
+| no plan, 1024 states searched | 2.1 ms | 7.4 ms | 3.6× |
+| 20 random problems, 24 actions each | 18 ms | 84 ms | 4.7× |
+
+The single operations are timed as the planner reaches them in an ordinary build, through the `WorldState` protocol. Where the compiler can see the concrete type, the three `BooleanWorldState` operations cost 0.5–0.7 ns.
+
+| | ordinary build | with cross-module optimization | |
+|---|---:|---:|---:|
+| 20 random problems, `plan`, `BooleanWorldState` | 18 ms | 3.3 ms | 5.4× |
+| the same, `RichWorldState` | 84 ms | 64 ms | 1.3× |
+| the same, `search`, `BooleanWorldState` | 22 ms | 6.7 ms | 3.2× |
+| choosing among 8 goals by utility, 8 searches | 112 µs | 118 µs | — |
+| hierarchical plan, two nested sub-planners | 26 µs | 7.9 µs | 3.3× |
+| the same with recovery, through a cache keyed by relevant facts | 16 µs | 4.8 µs | 3.3× |
+| agent update, world unchanged | 0.87 µs | 65 ns | 13× |
+| agent errand, 10 actions from first update to goal | 107 µs | 10 µs | 10× |
+
+What the numbers say:
+
+1. **An operation on a `BooleanWorldState` is a couple of nanoseconds; on a `RichWorldState`, tens to hundreds**, because every one of them goes through a dictionary.
+2. **A whole plan narrows that gap to a few times**, because the search spends most of its time in its own tables, not in the state. It widens again with the size of the state more than with anything else: `RichWorldState` copies all of its facts for every action it tries, so the same search over a state four times as large takes three times as long, where `BooleanWorldState` does not notice.
+3. **Cross-module optimization is worth four to six times in planning with `BooleanWorldState`, and up to eighteen in the agent.** The planner and the agent are generic, and an ordinary build does not specialise them for your types: `swift build -c release -Xswiftc -cross-module-optimization` does. It is worth little with `RichWorldState`, and nothing yet for choosing among several goals.
+4. **The sub-plan cache nearly halves the cost of a hierarchical plan when keyed by the facts its sub-planners read**, and makes it half again as slow when keyed by the whole state for a crowd in which no state recurs.
+
+Pick `BooleanWorldState` when your facts are all boolean and many agents plan every frame. Pick `RichWorldState` when you need numbers (health, ammunition, resources) or facts that are not known in advance.
 
 ## Why this exists
 

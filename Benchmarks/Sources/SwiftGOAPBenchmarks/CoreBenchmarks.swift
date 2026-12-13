@@ -1,0 +1,483 @@
+import SwiftGOAP
+
+// MARK: - The floor
+
+/// What the harness itself costs: a loop that reads an array and sums it,
+/// which is the frame every benchmark of a single operation is built on.
+func addHarnessBenchmarks(to registry: inout Registry) {
+    registry.group("harness", "the loop every one-operation benchmark is built on; a number near this one is the loop's, not the operation's")
+
+    let numbers: [Int] = (0..<1024).map { $0 &* 31 }
+    registry.add("harness", "loop over an array, nothing else") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= numbers[i & 1023] }
+        return sum
+    }
+}
+
+// MARK: - Single operations on a state
+
+// The planner is generic over the state. In an ordinary build of a client
+// its code exists once, for any state, and reaches every operation through
+// the `WorldState` protocol. The functions below are that call and nothing
+// else: the attributes stop the compiler inlining them or making a copy for
+// the concrete type, which it would otherwise do here, where it can see both
+// the caller and the type. A benchmark that goes through them times what an
+// operation costs the planner. The "inlined" flavour of each Boolean
+// benchmark is the same call written against the concrete type — what the
+// planner pays in a build with cross-module optimization, and the least the
+// operation can cost.
+
+@inline(never) @_semantics("optimize.sil.specialize.generic.never")
+private func satisfies<State: WorldState>(_ state: State, _ conditions: State.Conditions) -> Bool {
+    state.satisfies(conditions)
+}
+
+@inline(never) @_semantics("optimize.sil.specialize.generic.never")
+private func applying<State: WorldState>(_ effects: State.Effects, to state: State) -> State {
+    state.applying(effects)
+}
+
+@inline(never) @_semantics("optimize.sil.specialize.generic.never")
+private func distance<State: WorldState>(from state: State, to goal: State.Conditions) -> Int {
+    state.heuristicDistance(to: goal)
+}
+
+@inline(never) @_semantics("optimize.sil.specialize.generic.never")
+private func hash<Value: Hashable>(of value: Value) -> Int {
+    value.hashValue
+}
+
+@inline(never) @_semantics("optimize.sil.specialize.generic.never")
+private func equal<Value: Equatable>(_ value: Value, _ other: Value) -> Bool {
+    value == other
+}
+
+/// The four things a search does to a state, and the two its table of
+/// visited states does, on both representations. Every iteration takes its
+/// inputs from tables of 1024 random states, conditions and effects over 16
+/// facts: nothing is a compile-time constant, so nothing is folded away, and
+/// the branch predictor sees no pattern.
+///
+/// These are figures for a loop that does nothing else. Consecutive
+/// iterations do not depend on each other, so a processor works on several
+/// at once: read them as "so many a second", not as the delay one call adds.
+func addPrimitiveBenchmarks(to registry: inout Registry) {
+    registry.group(
+        "state",
+        "one operation on a state of 16 facts, called through the WorldState protocol as the planner calls it; "
+            + "\"inlined\" is the same call on the concrete type"
+    )
+
+    var generator = SeededGenerator(seed: 0x57A7E)
+    let size = 1024
+    let facts = 16
+
+    func pairs(_ count: Int) -> [(Int, Bool)] {
+        var chosen: [Int] = []
+        while chosen.count < count {
+            let fact = Int.random(in: 0..<facts, using: &generator)
+            if !chosen.contains(fact) { chosen.append(fact) }
+        }
+        return chosen.map { ($0, Bool.random(using: &generator)) }
+    }
+
+    let stateFacts = (0..<size).map { _ in (0..<facts).map { ($0, Bool.random(using: &generator)) } }
+    let conditionFacts = (0..<size).map { _ in pairs(2) }
+    let effectFacts = (0..<size).map { _ in pairs(2) }
+    let goalFacts = (0..<size).map { _ in pairs(4) }
+
+    // Boolean
+    let flatStates = stateFacts.map { BooleanWorldState.facts($0) }
+    let flatCopies = stateFacts.map { BooleanWorldState.facts($0) }
+    let flatConditions = conditionFacts.map { BooleanWorldState.facts($0) }
+    let flatEffects = effectFacts.map { BooleanWorldState.facts($0) }
+    let flatGoals = goalFacts.map { BooleanWorldState.facts($0) }
+
+    // Rich: the same facts, under names.
+    func dictionary<Value>(_ list: [(Int, Bool)], _ make: (Bool) -> Value) -> [String: Value] {
+        Dictionary(uniqueKeysWithValues: list.map { ("f\($0.0)", make($0.1)) })
+    }
+    let richStates = stateFacts.map { RichWorldState(dictionary($0) { StateValue.bool($0) }) }
+    // Built separately, so that comparing a state with its copy compares
+    // contents and cannot stop at "same storage".
+    let richCopies = stateFacts.map { RichWorldState(dictionary($0) { StateValue.bool($0) }) }
+    let richConditions = conditionFacts.map { dictionary($0) { StateCondition.equals(.bool($0)) } }
+    let richEffects = effectFacts.map { dictionary($0) { StateEffect.set(.bool($0)) } }
+    let richGoals = goalFacts.map { dictionary($0) { StateCondition.equals(.bool($0)) } }
+
+    let mask = size - 1
+
+    // The two representations are asked the same questions: they have to
+    // give the same answers.
+    let sameAnswers: () -> String? = {
+        var satisfied = 0
+        for i in 0..<size {
+            let flat = flatStates[i].satisfies(flatConditions[i])
+            if flat != richStates[i].satisfies(richConditions[i]) { return "Boolean and Rich disagree on which conditions hold" }
+            if flatStates[i].heuristicDistance(to: flatGoals[i]) != richStates[i].heuristicDistance(to: richGoals[i]) {
+                return "Boolean and Rich disagree on a distance"
+            }
+            if flatStates[i] != flatCopies[i] || richStates[i] != richCopies[i] { return "a state differs from its copy" }
+            satisfied += flat ? 1 : 0
+        }
+        return satisfied > 0 && satisfied < size ? nil : "the conditions should hold in some states and not in others"
+    }
+
+    registry.add("state", "satisfies (2 conditions)", variant: "Boolean", check: sameAnswers) { n in
+        var sum = 0
+        for i in 0..<n { sum &+= satisfies(flatStates[i & mask], flatConditions[i & mask]) ? 1 : 0 }
+        return sum
+    }
+    registry.add("state", "satisfies (2 conditions)", variant: "Boolean, inlined") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= flatStates[i & mask].satisfies(flatConditions[i & mask]) ? 1 : 0 }
+        return sum
+    }
+    registry.add("state", "satisfies (2 conditions)", variant: "Rich") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= satisfies(richStates[i & mask], richConditions[i & mask]) ? 1 : 0 }
+        return sum
+    }
+
+    // Each loop reads something of the new state, so it has to be made.
+    registry.add("state", "applying (2 effects)", variant: "Boolean") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= Int(truncatingIfNeeded: applying(flatEffects[i & mask], to: flatStates[i & mask]).bits) }
+        return sum
+    }
+    registry.add("state", "applying (2 effects)", variant: "Boolean, inlined") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= Int(truncatingIfNeeded: flatStates[i & mask].applying(flatEffects[i & mask]).bits) }
+        return sum
+    }
+    registry.add("state", "applying (2 effects)", variant: "Rich") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= applying(richEffects[i & mask], to: richStates[i & mask]).values.count }
+        return sum
+    }
+
+    registry.add("state", "heuristicDistance (4 conditions)", variant: "Boolean") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= distance(from: flatStates[i & mask], to: flatGoals[i & mask]) }
+        return sum
+    }
+    registry.add("state", "heuristicDistance (4 conditions)", variant: "Boolean, inlined") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= flatStates[i & mask].heuristicDistance(to: flatGoals[i & mask]) }
+        return sum
+    }
+    registry.add("state", "heuristicDistance (4 conditions)", variant: "Rich") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= distance(from: richStates[i & mask], to: richGoals[i & mask]) }
+        return sum
+    }
+
+    // What the search's dictionary and set of visited states pay per lookup.
+    registry.add("state", "hash", variant: "Boolean") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= hash(of: flatStates[i & mask]) }
+        return sum
+    }
+    registry.add("state", "hash", variant: "Boolean, inlined") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= flatStates[i & mask].hashValue }
+        return sum
+    }
+    registry.add("state", "hash", variant: "Rich") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= hash(of: richStates[i & mask]) }
+        return sum
+    }
+
+    registry.add("state", "== (equal states)", variant: "Boolean") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= equal(flatStates[i & mask], flatCopies[i & mask]) ? 1 : 0 }
+        return sum
+    }
+    registry.add("state", "== (equal states)", variant: "Boolean, inlined") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= flatStates[i & mask] == flatCopies[i & mask] ? 1 : 0 }
+        return sum
+    }
+    registry.add("state", "== (equal states)", variant: "Rich") { n in
+        var sum = 0
+        for i in 0..<n { sum &+= equal(richStates[i & mask], richCopies[i & mask]) ? 1 : 0 }
+        return sum
+    }
+}
+
+// MARK: - Planning
+
+private func planLength<Action: GOAPAction>(_ problem: Problem<Action>, _ planner: GOAPPlanner<Action.State>) -> Int {
+    planner.plan(from: problem.start, goal: problem.goal, actions: problem.actions)?.count ?? -1
+}
+
+private func expansions<Action: GOAPAction>(_ problem: Problem<Action>, _ planner: GOAPPlanner<Action.State>) -> Int {
+    planner.search(from: problem.start, goal: problem.goal, actions: problem.actions).statistics.expandedNodes
+}
+
+/// Registers one problem in both representations, checking that both find a
+/// plan of the length the benchmark's name promises and get there by
+/// expanding the same number of nodes — the same search, on two kinds of
+/// state.
+private func addPair(
+    _ name: String,
+    _ problem: FactProblem,
+    expecting length: Int,
+    to registry: inout Registry
+) {
+    let flat = problem.flat
+    let rich = problem.rich
+    let flatPlanner = GOAPPlanner<BooleanWorldState>()
+    let richPlanner = GOAPPlanner<RichWorldState>()
+
+    registry.add("planning", name, variant: "Boolean", unit: "plan", expansions: { expansions(flat, flatPlanner) }, check: {
+        let found = planLength(flat, flatPlanner)
+        return found == length ? nil : "expected a plan of \(length), got \(found)"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= planLength(flat, flatPlanner) }
+        return sum
+    }
+    registry.add("planning", name, variant: "Rich", unit: "plan", expansions: { expansions(rich, richPlanner) }, check: {
+        let found = planLength(rich, richPlanner)
+        if found != length { return "expected a plan of \(length), got \(found)" }
+        let nodes = (expansions(flat, flatPlanner), expansions(rich, richPlanner))
+        return nodes.0 == nodes.1 ? nil : "Boolean expands \(nodes.0) nodes, Rich \(nodes.1)"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= planLength(rich, richPlanner) }
+        return sum
+    }
+}
+
+func addPlanningBenchmarks(to registry: inout Registry) {
+    registry.group("planning", "one call to plan(from:goal:actions:), start to finished plan")
+
+    addPair("combat (3 steps of 5 actions)", Domains.combat, expecting: 3, to: &registry)
+    addPair("chain (5 steps)", Domains.chain(5), expecting: 5, to: &registry)
+    addPair("chain (10 steps)", Domains.chain(10), expecting: 10, to: &registry)
+    addPair("chain (20 steps)", Domains.chain(20), expecting: 20, to: &registry)
+    // More actions to weigh at each state, in a state of the same size …
+    addPair("fan (1 step of 10 actions)", Domains.fan(10), expecting: 1, to: &registry)
+    addPair("fan (1 step of 30 actions)", Domains.fan(30), expecting: 1, to: &registry)
+    addPair("fan (1 step of 100 actions)", Domains.fan(100), expecting: 1, to: &registry)
+    // … and the same actions in a state four times the size.
+    addPair("fan (30 actions, state of 64 facts)", Domains.fan(30, facts: 64), expecting: 1, to: &registry)
+    // No plan: every one of the 1024 reachable states is expanded.
+    addPair("no plan (1024 states searched)", Domains.exhaustive, expecting: -1, to: &registry)
+    // A plan of some length through a wide world: see `Domains.outpost`.
+    addPair("outpost (40 facts, 72 actions)", Domains.outpost, expecting: Domains.outpostPlanLength, to: &registry)
+
+    let crafting = Domains.crafting
+    let richPlanner = GOAPPlanner<RichWorldState>()
+    registry.add("planning", "crafting, numeric (Rich only)", unit: "plan",
+                 expansions: { expansions(crafting, richPlanner) }, check: {
+        guard let plan = richPlanner.plan(from: crafting.start, goal: crafting.goal, actions: crafting.actions) else {
+            return "no plan"
+        }
+        return plan.actions.filter { $0.name == "forge" }.count == 3 ? nil : "expected three tools forged"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= planLength(crafting, richPlanner) }
+        return sum
+    }
+
+    // A set of problems that branch: the nearest thing here to a real load.
+    let problems = Domains.random()
+    registry.group(
+        "problem sets",
+        "\(problems.count) random problems, 24 actions over 14 facts each; one iteration plans all \(problems.count)"
+    )
+    let setName = "\(problems.count) problems"
+    let flatProblems = problems.map(\.flat)
+    let richProblems = problems.map(\.rich)
+    let flatPlanner = GOAPPlanner<BooleanWorldState>(maxNodes: 20_000)
+    let richSetPlanner = GOAPPlanner<RichWorldState>(maxNodes: 20_000)
+
+    struct Outcome: Equatable {
+        var plans = 0
+        var steps = 0
+        var expanded = 0
+        var gaveUp = 0
+    }
+    func outcome<Action: GOAPAction>(_ set: [Problem<Action>], _ planner: GOAPPlanner<Action.State>) -> Outcome {
+        var outcome = Outcome()
+        for problem in set {
+            let report = planner.search(from: problem.start, goal: problem.goal, actions: problem.actions)
+            outcome.expanded += report.statistics.expandedNodes
+            if let plan = report.plan {
+                outcome.plans += 1
+                outcome.steps += plan.count
+            } else if report.failure == .nodeLimitReached {
+                outcome.gaveUp += 1
+            }
+        }
+        return outcome
+    }
+    func steps<Action: GOAPAction>(_ set: [Problem<Action>], _ planner: GOAPPlanner<Action.State>) -> Int {
+        var steps = 0
+        for problem in set {
+            steps += planner.plan(from: problem.start, goal: problem.goal, actions: problem.actions)?.count ?? 0
+        }
+        return steps
+    }
+
+    // The two representations must agree on every problem, or they are not
+    // being compared on the same work.
+    let agree: () -> String? = {
+        let flat = outcome(flatProblems, flatPlanner)
+        let rich = outcome(richProblems, richSetPlanner)
+        if flat.plans == 0 || flat.plans == flatProblems.count { return "the set should mix solvable and unsolvable problems" }
+        if flat.gaveUp > 0 { return "\(flat.gaveUp) searches ran into the node limit" }
+        if flat.steps != steps(flatProblems, flatPlanner) { return "search and plan disagree" }
+        return flat == rich ? nil : "Boolean found \(flat), Rich found \(rich)"
+    }
+
+    registry.add("problem sets", setName, variant: "plan, Boolean", unit: "set",
+                 expansions: { outcome(flatProblems, flatPlanner).expanded }, check: agree) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= steps(flatProblems, flatPlanner) }
+        return sum
+    }
+    registry.add("problem sets", setName, variant: "plan, Rich", unit: "set",
+                 expansions: { outcome(richProblems, richSetPlanner).expanded }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= steps(richProblems, richSetPlanner) }
+        return sum
+    }
+    // What the report of `search` costs over `plan`, on the same work.
+    registry.add("problem sets", setName, variant: "search, Boolean", unit: "set",
+                 expansions: { outcome(flatProblems, flatPlanner).expanded }) { n in
+        var sum = 0
+        for _ in 0..<n {
+            let found = outcome(flatProblems, flatPlanner)
+            sum &+= found.steps &+ found.expanded
+        }
+        return sum
+    }
+}
+
+// MARK: - Choosing between goals, and generated actions
+
+/// An action that counts how often its preconditions are read. Nothing in
+/// the result of choosing a goal says how many searches it took; the count
+/// does, since every search here reads them the same number of times.
+private struct Probe: GOAPAction {
+    final class Tally: @unchecked Sendable {
+        var reads = 0
+    }
+
+    typealias State = BooleanWorldState
+
+    let base: Flat
+    let tally: Tally
+
+    var name: String { base.name }
+    var cost: Int { base.cost }
+    var preconditions: BooleanWorldState {
+        tally.reads += 1
+        return base.preconditions
+    }
+    var effects: BooleanWorldState { base.effects }
+}
+
+func addSelectionBenchmarks(to registry: inout Registry) {
+    registry.group("goals", "plan(from:goals:actions:selectingBy:) with 8 goals, each one action away")
+
+    // Eight goals, each reached by its own action at a cost of 10, and one
+    // cheap action that reaches none of them. `.maxUtility` plans for the
+    // goals from the highest priority down and skips a goal that could not
+    // beat the best found so far even if it cost no more than the cheapest
+    // action. Priorities twenty apart let it stop after one search;
+    // priorities one apart leave every goal in the running.
+    let actions = (0..<8).map {
+        Flat(name: "reach\($0)", cost: 10, preconditions: .facts([($0, false)]), effects: .facts([($0, true)]))
+    } + [Flat(name: "idle", cost: 1, preconditions: .facts([(8, false)]), effects: .facts([(8, true)]))]
+    func goals(apart step: Int) -> [GOAPGoal<BooleanWorldState>] {
+        // Listed lowest first: the order must not matter.
+        (0..<8).reversed().map {
+            GOAPGoal(name: "goal\($0)", conditions: .facts([($0, true)]), priority: 100 - $0 * step)
+        }
+    }
+    let far = goals(apart: 20)
+    let close = goals(apart: 1)
+    let start = BooleanWorldState.facts((0...8).map { ($0, false) })
+    let planner = GOAPPlanner<BooleanWorldState>()
+
+    func chosen(_ goals: [GOAPGoal<BooleanWorldState>], _ strategy: GoalSelectionStrategy) -> Int {
+        planner.plan(from: start, goals: goals, actions: actions, selectingBy: strategy)?.goal.priority ?? -1
+    }
+    /// How many searches choosing among `goals` takes.
+    func searches(_ goals: [GOAPGoal<BooleanWorldState>], _ strategy: GoalSelectionStrategy) -> Int {
+        let tally = Probe.Tally()
+        let probes = actions.map { Probe(base: $0, tally: tally) }
+        _ = planner.plan(from: start, goal: goals[0].conditions, actions: probes)
+        let one = tally.reads
+        tally.reads = 0
+        _ = planner.plan(from: start, goals: goals, actions: probes, selectingBy: strategy)
+        return one > 0 && tally.reads % one == 0 ? tally.reads / one : -1
+    }
+    func holds(
+        _ goals: [GOAPGoal<BooleanWorldState>], _ strategy: GoalSelectionStrategy, searches expected: Int
+    ) -> () -> String? {
+        {
+            if chosen(goals, strategy) != 100 { return "expected the goal worth 100" }
+            let found = searches(goals, strategy)
+            return found == expected ? nil : "expected \(expected) searches, counted \(found)"
+        }
+    }
+
+    registry.add("goals", "choose a goal", variant: ".priority", unit: "choice",
+                 check: holds(far, .priority, searches: 1)) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= chosen(far, .priority) }
+        return sum
+    }
+    registry.add("goals", "choose a goal", variant: ".maxUtility, priorities far apart: 1 search", unit: "choice",
+                 check: holds(far, .maxUtility, searches: 1)) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= chosen(far, .maxUtility) }
+        return sum
+    }
+    registry.add("goals", "choose a goal", variant: ".maxUtility, priorities close: 8 searches", unit: "choice",
+                 check: holds(close, .maxUtility, searches: 8)) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= chosen(close, .maxUtility) }
+        return sum
+    }
+
+    // The first row is planning/chain (10 steps)/Boolean again, here as the
+    // figure the other two are read against.
+    registry.group("generated actions", "the 10-step chain, with the actions given three ways")
+    let chain = Domains.chain(10).flat
+    registry.add("generated actions", "chain (10 steps)", variant: "actions: array", unit: "plan") { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= planner.plan(from: chain.start, goal: chain.goal, actions: chain.actions)?.count ?? -1 }
+        return sum
+    }
+    registry.add("generated actions", "chain (10 steps)", variant: "actionsFor: the same array", unit: "plan") { n in
+        var sum = 0
+        for _ in 0..<n {
+            sum &+= planner.plan(from: chain.start, goal: chain.goal, actionsFor: { _ in chain.actions })?.count ?? -1
+        }
+        return sum
+    }
+    // The pattern the feature is for: build, per state, only the actions
+    // that make sense there. Here that is the one step that can be taken.
+    registry.add("generated actions", "chain (10 steps)", variant: "actionsFor: built per state", unit: "plan", check: {
+        let plan = planner.plan(from: chain.start, goal: chain.goal, actionsFor: { state in
+            (0..<10).filter { state.get($0) == true && state.get($0 + 1) == false }.map { chain.actions[$0] }
+        })
+        return plan?.count == 10 ? nil : "expected 10 steps"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n {
+            sum &+= planner.plan(from: chain.start, goal: chain.goal, actionsFor: { state in
+                (0..<10).filter { state.get($0) == true && state.get($0 + 1) == false }.map { chain.actions[$0] }
+            })?.count ?? -1
+        }
+        return sum
+    }
+}

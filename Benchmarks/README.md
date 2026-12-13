@@ -1,0 +1,123 @@
+# SwiftGOAP benchmarks
+
+A suite that times the library where its users spend time: single operations on a state, planning, choosing between goals, hierarchies and the sub-plan cache, following a plan, and the agent. It is a package of its own, so the library's manifest stays free of executables and of Foundation.
+
+```bash
+swift run -c release --package-path Benchmarks
+```
+
+A full run takes about 40 seconds. `--help` lists the options; the ones used most:
+
+```bash
+swift run -c release --package-path Benchmarks SwiftGOAPBenchmarks --filter agent      # only what matches
+swift run -c release --package-path Benchmarks SwiftGOAPBenchmarks --list              # names, nothing run
+swift run -c release --package-path Benchmarks SwiftGOAPBenchmarks --quick             # a look, not a measurement
+swift run            --package-path Benchmarks SwiftGOAPBenchmarks --smoke             # check everything, time nothing
+```
+
+## Has my change made anything slower?
+
+Record the numbers before, and compare after:
+
+```bash
+git switch main
+swift run -c release --package-path Benchmarks SwiftGOAPBenchmarks --json Benchmarks/before.json
+
+git switch my-branch
+swift run -c release --package-path Benchmarks SwiftGOAPBenchmarks --compare Benchmarks/before.json
+```
+
+The comparison lists every benchmark with its change and gives each one of four verdicts.
+
+| Verdict | Meaning |
+|---|---|
+| slower, faster | The change is real, as far as two runs can show. |
+| unclear | The median moved, but the samples do not back it. Measure both again. |
+| (none) | The median moved less than the threshold. |
+
+`--fail-on-regression` makes the exit status 1 when anything is slower. Both runs have to be made on the same machine, in the same build configuration, with nothing else busy; the comparison says which recorded conditions differ. `--label` names a run in the saved file, and `--results after.json --compare before.json` compares two saved runs without measuring.
+
+A benchmark is called slower or faster when three things hold:
+
+1. Its median moved by more than the threshold (5%, `--threshold`).
+2. The middle halves of the two runs' samples do not overlap: the slower run's lower quartile lies above the faster run's upper quartile. A noisy benchmark therefore has to move further than a quiet one — about twice the spread the report prints for it.
+3. The fastest tenth of its samples moved the same way, by more than the threshold. Some benchmarks have two speeds and spend one run mostly at one and the next mostly at the other; that moves the median and leaves the fast end where it was. Code that got slower is slower at its fastest too.
+
+A comparison needs at least 10 samples in each run; with fewer, nothing is called.
+
+How well this works was measured on the machine the suite was developed on (an Apple M4):
+
+- **The same code against itself.** Four runs of one build were compared with each other in both directions, twelve comparisons in all. No benchmark was called slower or faster in any of them; at most one of the 66 was unclear.
+- **A slowdown put in on purpose.** Every sample of one run was multiplied by a factor and compared with another run. At 10% the comparison called 64 to 66 of the 66 benchmarks slower; at 8%, 62 to 65; at 6%, just over the threshold, 42 to 59.
+- **A real difference.** A build with cross-module optimization was called faster in 47 or 48 benchmarks, depending on the run it was compared with, and slower in none.
+
+## What a client gets, and what it could get
+
+The planner and the agent are generic over the caller's state and action types. Built the ordinary way, that code is not specialised across the module boundary. To see what specialisation is worth:
+
+```bash
+swift run -c release -Xswiftc -cross-module-optimization --package-path Benchmarks SwiftGOAPBenchmarks --label cross-module
+```
+
+Nothing in the binary says how it was built, so label such a run. On an Apple M4 the gain depends on what is timed:
+
+| | Gain |
+|---|---|
+| Planning with `BooleanWorldState` | 3.8–6.4× |
+| Planning with `RichWorldState` | 1.1–1.7× |
+| Choosing among several goals | none |
+| Hierarchies and the sub-plan cache | 3.2–3.3× |
+| Agent updates | 4.2–18× |
+
+The numbers in the main README are from the ordinary build, because that is what a client gets without asking.
+
+## How the numbers are made
+
+Timing code is easy to write and easy to get wrong. This is what the suite does about the usual ways.
+
+**The work is real.** Every benchmark runs its operation in a loop of its own and returns a checksum built from every result. Nothing is called per iteration but the operation, and work whose result is summed and handed back cannot be optimised away. Inputs for the single-operation benchmarks come from tables of 1024 random values, so nothing is a compile-time constant and the branch predictor has no pattern to learn.
+
+**The scenario does what its name says.** Before anything is timed, every benchmark checks itself: that the planner found a plan of the promised length, that both state representations expanded the same number of nodes on the same problem, that choosing a goal made the number of searches the benchmark's name states, that recovery rescued exactly the plans that fail without it, that a cached plan equals the uncached one, that the agent is in the state the benchmark is about. A benchmark of a planner that quietly returns `nil` is the fastest benchmark there is. A failed check stops the run.
+
+**The same work every time.** Every scenario is generated from a fixed seed. Samples of one benchmark must return the same checksum, in every process that takes them; the report says so if they do not. And the suite restarts itself with `SWIFT_DETERMINISTIC_HASHING=1`: Swift otherwise seeds its hash tables differently in every process, which lays out every dictionary and set differently and moved the timings of a search by up to 13% from one launch to the next on the development machine. `--random-hashing` turns this off.
+
+**Samples of a sensible length.** For each benchmark the iteration count is raised until one batch takes about 10 ms, so that reading the clock is lost in the noise. A few benchmarks run longer: one whose single iteration takes more than that (planning a set of problems with `RichWorldState`, about 85 ms) runs one iteration a sample, and the cache keyed by the whole state needs samples of about 170 ms to hold several of the evictions its cost comes in.
+
+**Rounds, each in a new process.** The 30 samples of a benchmark are not taken in one go. The suite is gone through five times, each benchmark giving six samples per pass after one batch thrown away as warm-up. A machine has stretches of a few hundred milliseconds in which everything runs half again as slow: another process wakes up, the thread is moved to a slower core. Taken consecutively, the samples of whichever benchmark was running are mostly inside such a stretch and their median is wrong by 30–40%; this was observed. Spread over rounds, a stretch spoils a few samples of a few benchmarks and the median steps over them.
+
+Each round is taken by a newly started copy of the program. Where a process's memory happens to land moves some benchmarks by several percent for as long as that process lives — comparing two `RichWorldState`s took 215 ns in some processes and 231 ns in others, steadily in each. Samples taken inside one process all agree with each other about that and disagree with the next launch, so no number of them shows it. With a process per round the difference is in the samples, where the spread reports it and a comparison allows for it. Each process first keeps the processor busy for a fifth of a second, because a process that has just started runs slower at first. `--one-process` takes every round in the same process, for a profiler or a debugger. On Apple platforms the suite also asks for the fast cores.
+
+**Median, fastest and spread.** The median is the result: one sample that an interrupt landed on is slow by any amount and should not move it. The fastest sample is shown beside it, as the nearest any sample came to the time the work takes undisturbed. The spread says how far the middle half of the samples reaches either side of the median; a row above ±5% is marked `noisy` and cannot show a change smaller than about 10%.
+
+**Time per node.** For the benchmarks that are one search or a fixed set of them, the report divides the time by the number of nodes the search expands. A search that got slower at each node and a search that now visits more nodes are different problems, and the time alone does not tell them apart.
+
+**Where it was measured.** The report starts with the library's commit — and whether the working tree had changes it does not hold — the compiler, the build configuration, the processor and the system. `--json` saves all of that with every sample, which is what `--compare` reads.
+
+## What the numbers do not say
+
+**The one-operation figures are rates, not delays.** The `state` group times an operation in a loop that does nothing else. The iterations do not depend on each other, so a processor works on several at once, and a call of two nanoseconds here does not add two nanoseconds to code that waits for its result. The group has two flavours for `BooleanWorldState` because the answer depends on the build: called through the `WorldState` protocol, as the planner calls it in an ordinary build, an operation costs about 2 ns; where the compiler sees the concrete type, as it does for the planner under cross-module optimization, it costs 0.5–0.7 ns — little more than the loop around it, which the `harness` group times alone at 0.26 ns. The ratio between the two representations follows: `RichWorldState` is 14–106 times slower on single operations counted the first way, and 2–15 times slower on whole plans, which is the figure to plan by.
+
+**A rebuilt binary is a different layout.** Changing any code moves the rest, and where a loop of a few instructions lands in memory can change its speed by several percent. Between two builds, the nanosecond-scale rows moved by up to 7% with no change to the code they time. Treat a small change in the `state` group after an unrelated edit as likely to be this; the planning and agent rows are steadier.
+
+**One hash seed is one layout of every table.** The fixed seed makes runs of the same code agree. A change that alters the order of insertions or the size of a table gets a different layout, which can show as a difference of a few percent that another seed would not show. If a small change in a search benchmark is surprising, measure both sides a few times with `--random-hashing`.
+
+**What is not measured at all.** Allocations, the slowest single call rather than the typical one, memory use, domains of hundreds of actions, and several agents planning at once on different threads.
+
+The suite does not pin the process to a core or control frequency scaling. Four runs of the same build differed by 1.6% on the typical benchmark and by 8.5% on the worst. Numbers from different machines or compilers are not comparable; ratios within one run mostly are.
+
+## What is measured
+
+| Group | What it answers |
+|---|---|
+| `harness` | What does the loop around a one-operation benchmark cost by itself? |
+| `state` | `satisfies`, `applying`, `heuristicDistance`, hashing and `==`, for both representations, through the protocol and inlined. |
+| `planning` | One `plan` call: a three-step combat plan; chains of 5, 10 and 20 steps; a one-step plan among 10, 30 and 100 actions, and among 30 in a state four times the size; a goal that cannot be reached; an eight-step plan among 72 actions over 40 facts; a numeric crafting problem. |
+| `problem sets` | 20 random problems with branching searches, some solvable and some not; `plan` on both representations and `search` against `plan`. |
+| `goals` | Choosing among 8 goals by priority and by utility, where utility needs one search and where it needs eight. |
+| `generated actions` | `actions:` against `actionsFor:`. |
+| `hierarchy` | Expanding a task set with two nested sub-planners, a quarter of whose first plans cannot be expanded: without recovery, with it, and the top level alone. |
+| `sub-plan cache` | The same hierarchy for a crowd of agents: no cache, a cache keyed by the whole state, a cache keyed by the facts the tasks read. |
+| `following` | `resumeIndex` where each step depends on the one before and where one action repeats, at 10 and 50 steps; `replayed`. |
+| `agent` | `GOAPAgent.update` when nothing changes (on both representations), when an unrelated fact changes, and with a goal that has no plan under two retry intervals; a whole errand on both representations; `setGoals` with moving priorities. |
+
+To add one, register it in the file for its group with `registry.add(group, name, variant:unit:expansions:check:)`: a closure taking the iteration count and returning a checksum, a `check` returning `nil` when the scenario does what its name says, and, for a search, `expansions` returning how many nodes one iteration expands.
