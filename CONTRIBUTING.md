@@ -16,13 +16,15 @@ swift test
 ## Running tests
 
 ```bash
-swift test                                              # all 54 tests
+swift test                                              # all 354 tests
 swift test --filter PropertyBasedTests                  # 300 random problems
 swift test --filter PerformanceTests                    # XCTMeasure baselines (macOS only)
 swift build -Xswiftc -strict-concurrency=complete       # Swift 6 concurrency check
+swift package generate-documentation --target SwiftGOAP  # the DocC catalog builds without warnings
+swift run --package-path Tests/NoFoundationLinkCheck     # a client without Foundation links and runs
 ```
 
-The CI runs the full matrix on every PR — `macOS-15` + `swift:6.0` Linux container, both in debug and release.
+The CI runs the full matrix on every PR — `macOS-15` + `swift:6.0` Linux container, both in debug and release. The Linux job also builds and runs `Tests/NoFoundationLinkCheck`, a client package that never imports Foundation: there such an executable links only the standard library, so a call into libm from SwiftGOAP shows up as a link error. The test target cannot show it, because XCTest brings Foundation along.
 
 ## Code style
 

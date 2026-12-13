@@ -1,3 +1,11 @@
+/// `true` where `assert` is checked: a debug (`-Onone`) build. Read once.
+let assertionsAreEnabled: Bool = {
+    var enabled = false
+    // The closure runs only where assertions are evaluated.
+    assert({ enabled = true; return true }())
+    return enabled
+}()
+
 /// A goal-oriented planner that finds the cheapest action sequence taking a
 /// start state to a state satisfying a goal.
 ///
@@ -15,6 +23,13 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// prevents pathological search trees from running forever.
     public var maxNodes: Int
 
+    /// Whether a step that costs less than its action's `minimumCost` stops
+    /// the search with a precondition failure. On where assertions are — a
+    /// debug build — and off in a release build, where the search carries on
+    /// with the cost the step reported. Internal so the tests can see the
+    /// release behaviour from a debug build.
+    var trapsOnCostBelowMinimum = assertionsAreEnabled
+
     public init(maxNodes: Int = 10_000) {
         self.maxNodes = maxNodes
     }
@@ -24,6 +39,9 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// contains both the action sequence and the trajectory of intermediate
     /// states. An empty plan (`isEmpty == true`) means the start state already
     /// satisfies the goal.
+    ///
+    /// `nil` does not say why there is no plan. Call `search(from:goal:actions:)`
+    /// with the same arguments to find out.
     public func plan<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -44,8 +62,82 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         goal: State.Conditions,
         actionsFor: (State) -> [Action]
     ) -> GOAPPlan<Action>? where Action.State == State {
+        runSearch(from: start, goal: goal, actionsFor: actionsFor, trackingActions: false).plan
+    }
+
+    /// Runs the same search as `plan(from:goal:actions:)` and reports
+    /// everything it found out: the plan or the reason there is none, how much
+    /// work the search did, how near the goal the actions can get, and which
+    /// actions never became applicable. See `GOAPSearchReport`.
+    ///
+    /// Use it while building a domain, or when `plan` returns `nil` and you
+    /// need to know whether to raise `maxNodes` or fix the actions. `plan`
+    /// stays the call for the hot path: it finds the same plan and skips the
+    /// per-action bookkeeping.
+    public func search<Action: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        actions: [Action]
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        search(from: start, goal: goal, actionsFor: { _ in actions })
+    }
+
+    /// Same as `search(from:goal:actions:)`, with actions generated per state.
+    public func search<Action: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        actionsFor: (State) -> [Action]
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        runSearch(from: start, goal: goal, actionsFor: actionsFor, trackingActions: true)
+    }
+
+    /// Convenience overload of `search` that takes a `GOAPGoal`.
+    public func search<Action: GOAPAction>(
+        from start: State,
+        goal: GOAPGoal<State>,
+        actions: [Action]
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        search(from: start, goal: goal.conditions, actions: actions)
+    }
+
+    /// Convenience overload of `search` combining `GOAPGoal` with a dynamic
+    /// action source.
+    public func search<Action: GOAPAction>(
+        from start: State,
+        goal: GOAPGoal<State>,
+        actionsFor: (State) -> [Action]
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        search(from: start, goal: goal.conditions, actionsFor: actionsFor)
+    }
+
+    /// The A* search behind every `plan` and `search` overload.
+    ///
+    /// The counters and the closest-state bookkeeping cost a few integer
+    /// operations per generated state, so they are always on. Telling actions
+    /// apart by name is the expensive part: every action offered in every
+    /// expanded state has its name read and hashed, once to note that it was
+    /// offered and again when it applies. On the benchmark problems that makes
+    /// `search` about a quarter slower than `plan`, and twice as slow in a
+    /// build where cross-module optimization has made everything else cheap,
+    /// so it happens only when `trackingActions` is set.
+    private func runSearch<Action: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        actionsFor: (State) -> [Action],
+        trackingActions: Bool
+    ) -> GOAPSearchReport<Action> where Action.State == State {
         if start.satisfies(goal) {
-            return GOAPPlan(actions: [], states: [start])
+            let plan = GOAPPlan<Action>(actions: [], states: [start])
+            return GOAPSearchReport(
+                result: .success(plan),
+                statistics: GOAPSearchStatistics(
+                    expandedNodes: 0, generatedNodes: 0, reachedStates: 1,
+                    reopenedNodes: 0, peakFrontier: 0
+                ),
+                closest: plan,
+                remainingDistance: 0,
+                inapplicableActions: []
+            )
         }
 
         var gScore: [State: Int] = [start: 0]
@@ -55,10 +147,53 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         // which preserves correctness when the heuristic is inadmissible.
         var closed: Set<State> = []
 
+        let startDistance = start.heuristicDistance(to: goal)
         var frontier = PriorityQueue<State>()
-        frontier.enqueue(start, priority: start.heuristicDistance(to: goal))
+        frontier.enqueue(start, priority: startDistance)
 
-        var expansions = 0
+        var expanded = 0
+        var generated = 0
+        var reopened = 0
+        var peakFrontier = 1
+
+        // The reached state nearest the goal, for the report of a failed search.
+        var nearest = start
+        var nearestDistance = startDistance
+        var nearestCost = 0
+
+        // Action names in the order first met, and those that ever applied.
+        var offered: [String] = []
+        var seen: Set<String> = []
+        var applied: Set<String> = []
+
+        func report(
+            _ result: Result<GOAPPlan<Action>, GOAPSearchFailure>
+        ) -> GOAPSearchReport<Action> {
+            let closest: GOAPPlan<Action>
+            let remaining: Int
+            switch result {
+            case .success(let plan):
+                closest = plan
+                remaining = 0
+            case .failure:
+                let (acts, states) = reconstruct(target: nearest, cameFrom: cameFrom)
+                closest = GOAPPlan(actions: acts, states: states)
+                remaining = nearestDistance
+            }
+            return GOAPSearchReport(
+                result: result,
+                statistics: GOAPSearchStatistics(
+                    expandedNodes: expanded,
+                    generatedNodes: generated,
+                    reachedStates: gScore.count,
+                    reopenedNodes: reopened,
+                    peakFrontier: peakFrontier
+                ),
+                closest: closest,
+                remainingDistance: remaining,
+                inapplicableActions: offered.filter { !applied.contains($0) }
+            )
+        }
 
         while let current = frontier.dequeue() {
             // Stale frontier entries get skipped here — we already finalized
@@ -68,18 +203,34 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
 
             if current.satisfies(goal) {
                 let (acts, states) = reconstruct(target: current, cameFrom: cameFrom)
-                return GOAPPlan(actions: acts, states: states)
+                return report(.success(GOAPPlan(actions: acts, states: states)))
             }
 
-            expansions += 1
-            if expansions > maxNodes { return nil }
+            if expanded >= maxNodes { return report(.failure(.nodeLimitReached)) }
+            expanded += 1
 
             let currentG = gScore[current] ?? .max
 
             for action in actionsFor(current) {
-                guard current.satisfies(action.preconditions) else { continue }
+                let applies = current.satisfies(action.preconditions)
+                if trackingActions {
+                    let name = action.name
+                    if seen.insert(name).inserted { offered.append(name) }
+                    if applies { applied.insert(name) }
+                }
+                guard applies else { continue }
                 let stepCost = action.cost(in: current)
-                precondition(stepCost >= 0, "action '\(action.name)' has negative cost")
+                // Two integer compares on the way through; the message is
+                // only built when a cost is actually out of bounds.
+                if stepCost < 0 || stepCost < action.minimumCost {
+                    // A negative cost breaks the search itself, so it is
+                    // fatal everywhere. A cost below the declared bound does
+                    // not: the search stays sound with the cost as reported,
+                    // so only a debug build stops for it.
+                    if stepCost < 0 || trapsOnCostBelowMinimum {
+                        preconditionFailure(Self.costViolation(of: action, cost: stepCost) ?? "")
+                    }
+                }
 
                 let next = current.applying(action.effects)
                 let tentativeG = currentG + stepCost
@@ -88,14 +239,23 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                     gScore[next] = tentativeG
                     cameFrom[next] = (current, action)
                     // Reopen if we previously closed this state at a worse g.
-                    closed.remove(next)
-                    let f = tentativeG + next.heuristicDistance(to: goal)
-                    frontier.enqueue(next, priority: f)
+                    if closed.remove(next) != nil { reopened += 1 }
+                    let distance = next.heuristicDistance(to: goal)
+                    frontier.enqueue(next, priority: tentativeG + distance)
+
+                    generated += 1
+                    if frontier.count > peakFrontier { peakFrontier = frontier.count }
+                    if distance < nearestDistance
+                        || (distance == nearestDistance && tentativeG < nearestCost) {
+                        nearest = next
+                        nearestDistance = distance
+                        nearestCost = tentativeG
+                    }
                 }
             }
         }
 
-        return nil
+        return report(.failure(.unreachable))
     }
 
     /// Convenience overload that takes a `GOAPGoal`.
@@ -122,10 +282,16 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// - `.priority` (default): try goals in descending `priority` and return
     ///   the first that has a plan. Cheap — at most one plan is computed per
     ///   goal until the first success.
-    /// - `.maxUtility`: compute plans for every goal and return the one
-    ///   maximising `priority - plan.totalCost`. More expensive (`O(goals)`
-    ///   plans), but lets a cheap low-priority goal win over an expensive
-    ///   high-priority one.
+    /// - `.maxUtility`: return the goal maximising `priority - plan.totalCost`.
+    ///   More expensive (up to one plan per goal), but lets a cheap
+    ///   low-priority goal win over an expensive high-priority one. Among
+    ///   equal scores the goal listed first in `goals` wins. Goals are
+    ///   planned from the highest priority down, and one whose priority, less
+    ///   the smallest `minimumCost` among `actions`, cannot beat the best
+    ///   score so far is skipped without a search; the result is the same as
+    ///   planning for every goal, whatever order `goals` is in. Any `Int` is
+    ///   a valid priority: a score that would fall below `Int.min` stays
+    ///   there.
     public func plan<Action: GOAPAction>(
         from start: State,
         goals: [GOAPGoal<State>],
@@ -143,20 +309,461 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             return nil
 
         case .maxUtility:
-            var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>)? = nil
-            var bestScore: Int = .min
-            for goal in goals {
+            // A plan for a goal that doesn't hold yet takes at least one
+            // action, so it costs at least what the cheapest action must.
+            let leastStep = Swift.max(0, actions.map(\.minimumCost).min() ?? 0)
+
+            // Highest priority first. No goal scores above its priority, so
+            // the goals most likely to set a high bar are planned first and
+            // the rest have the most to be skipped against. The goal chosen
+            // does not depend on this order: among equal scores the one
+            // listed first in `goals` wins, and position settles it below.
+            let order = goals.indices.sorted {
+                goals[$0].priority != goals[$1].priority
+                    ? goals[$0].priority > goals[$1].priority
+                    : $0 < $1
+            }
+
+            var best: (index: Int, score: Int, plan: GOAPPlan<Action>)? = nil
+            for index in order {
+                let goal = goals[index]
+                if let leader = best {
+                    // Every goal still to come has a priority no higher than
+                    // this one's, and with it a score no higher.
+                    if goal.priority < leader.score { break }
+                    // The best this goal can score. One that cannot beat the
+                    // leader — or can only tie from further down the list —
+                    // is not worth a search: skipping it changes nothing.
+                    let leastCost = leastStep > 0 && !start.satisfies(goal.conditions) ? leastStep : 0
+                    let ceiling = goal.utility(afterPaying: leastCost)
+                    if ceiling < leader.score || (ceiling == leader.score && index > leader.index) {
+                        continue
+                    }
+                }
                 guard let plan = plan(from: start, goal: goal.conditions, actions: actions) else {
                     continue
                 }
-                let score = goal.priority - plan.totalCost
-                if score > bestScore {
-                    bestScore = score
-                    best = (goal, plan)
+                let score = goal.utility(afterPaying: plan.totalCost)
+                if let leader = best,
+                   score < leader.score || (score == leader.score && index > leader.index) {
+                    continue
+                }
+                best = (index, score, plan)
+            }
+            return best.map { (goals[$0.index], $0.plan) }
+        }
+    }
+
+    /// The plan that carries out `composite` when execution reaches it in
+    /// `state`, or `nil` if it cannot be carried out there: its preconditions
+    /// don't hold in `state`, or its sub-actions cannot reach its sub-goal.
+    /// This is a plan over the composite's own `subActions(in:)`, towards
+    /// `subGoal(from:)`.
+    ///
+    /// Use this for lazy refinement: plan the top level with the composite as
+    /// an ordinary action, then call `refine` on each composite when the
+    /// agent arrives at it, so the sub-plan starts from the real world. The
+    /// returned actions can themselves be composite — refine those in turn
+    /// when execution reaches them.
+    public func refine<Composite: GOAPCompositeAction>(
+        _ composite: Composite,
+        from state: State
+    ) -> GOAPPlan<Composite.SubAction>? where Composite.State == State {
+        guard state.satisfies(composite.preconditions) else { return nil }
+        return plan(
+            from: state,
+            goal: composite.subGoal(from: state),
+            actionsFor: { composite.subActions(in: $0) }
+        )
+    }
+
+    /// Plans over `tasks` and expands every sub-planner in the result, all the
+    /// way down, before returning.
+    ///
+    /// Each level is planned with its sub-planners as ordinary actions, using
+    /// their declared preconditions, effects and cost. The steps are then
+    /// walked in the state the agent would actually be in: a sub-planner is
+    /// expanded from that state towards `subGoal(from:)`, and the state its
+    /// sub-plan reaches carries on to the next step.
+    ///
+    /// With `recovery: .none` (the default) each level is planned once, and a
+    /// level whose plan doesn't survive expansion is rejected — see
+    /// `GOAPHierarchyError`. With `.replan(maxAttempts:)` the rest of such a
+    /// level is planned again from the state actually reached. Either way the
+    /// result is deterministic. For worlds that change as the agent acts, plan
+    /// the top level and use `refine` as execution reaches each sub-planner.
+    ///
+    /// `maxDepth` is the deepest level an expansion may reach; the top level
+    /// is 0, so `maxDepth: 0` allows no expansion at all. `maxNodes` applies
+    /// to each search separately — one per level, plus one per recovery
+    /// attempt.
+    public func planHierarchically<Primitive: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        tasks: [GOAPTask<Primitive>],
+        maxDepth: Int = 16,
+        recovery: GOAPHierarchyRecovery = .none
+    ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
+    where Primitive.State == State {
+        planHierarchically(
+            from: start,
+            goal: goal,
+            tasksFor: { _ in tasks },
+            maxDepth: maxDepth,
+            recovery: recovery
+        )
+    }
+
+    /// Same as `planHierarchically(from:goal:tasks:maxDepth:recovery:)`, with
+    /// sub-planners expanded from `cache` where it holds a sub-plan for an
+    /// equivalent state, and what is searched added to it — see
+    /// `GOAPSubPlanCache`. The top level itself is always searched.
+    public func planHierarchically<Primitive: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        tasks: [GOAPTask<Primitive>],
+        maxDepth: Int = 16,
+        recovery: GOAPHierarchyRecovery = .none,
+        cache: inout GOAPSubPlanCache<Primitive>
+    ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
+    where Primitive.State == State {
+        planHierarchically(
+            from: start,
+            goal: goal,
+            tasksFor: { _ in tasks },
+            maxDepth: maxDepth,
+            recovery: recovery,
+            cache: &cache
+        )
+    }
+
+    /// Same as `planHierarchically(from:goal:tasks:maxDepth:recovery:)`, but
+    /// the top level's tasks are generated per state by a closure — the
+    /// hierarchical counterpart of `plan(from:goal:actionsFor:)`.
+    ///
+    /// The closure is invoked on every node expansion of the top-level search
+    /// and must return the same tasks, in the same order, each time it is
+    /// asked about the same state.
+    public func planHierarchically<Primitive: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        tasksFor: (State) -> [GOAPTask<Primitive>],
+        maxDepth: Int = 16,
+        recovery: GOAPHierarchyRecovery = .none
+    ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
+    where Primitive.State == State {
+        var none = GOAPSubPlanCache<Primitive>.off
+        return planLevel(
+            from: start,
+            goal: goal,
+            tasksFor: tasksFor,
+            owner: nil,
+            depth: 0,
+            maxDepth: maxDepth,
+            recovery: recovery,
+            cache: &none
+        )
+    }
+
+    /// Same as `planHierarchically(from:goal:tasksFor:maxDepth:recovery:)`,
+    /// with sub-planners expanded through `cache` — see `GOAPSubPlanCache`.
+    public func planHierarchically<Primitive: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        tasksFor: (State) -> [GOAPTask<Primitive>],
+        maxDepth: Int = 16,
+        recovery: GOAPHierarchyRecovery = .none,
+        cache: inout GOAPSubPlanCache<Primitive>
+    ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
+    where Primitive.State == State {
+        planLevel(
+            from: start,
+            goal: goal,
+            tasksFor: tasksFor,
+            owner: nil,
+            depth: 0,
+            maxDepth: maxDepth,
+            recovery: recovery,
+            cache: &cache
+        )
+    }
+
+    /// Expands `subPlanner` from `state` as a level at `depth`, through
+    /// `cache` unless it is switched off.
+    func expand<Primitive: GOAPAction>(
+        _ subPlanner: GOAPSubPlanner<Primitive>,
+        from state: State,
+        depth: Int,
+        maxDepth: Int,
+        recovery: GOAPHierarchyRecovery,
+        cache: inout GOAPSubPlanCache<Primitive>
+    ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
+    where Primitive.State == State {
+        if depth > maxDepth {
+            return .failure(.depthExceeded(subPlanner: subPlanner.name, depth: depth))
+        }
+        var key: GOAPSubPlanCache<Primitive>.Key?
+        if cache.isOn {
+            let wanted = cache.key(
+                for: subPlanner.name,
+                state: state,
+                depth: depth,
+                maxDepth: maxDepth,
+                maxNodes: maxNodes,
+                attempts: recovery.attempts
+            )
+            let goal = subPlanner.subGoal(from: state)
+            if let hit = cache.lookup(wanted, depth: depth, from: state, reaching: goal) { return hit }
+            key = wanted
+        }
+        let result = planLevel(
+            from: state,
+            goal: subPlanner.subGoal(from: state),
+            tasksFor: { subPlanner.subActions(in: $0) },
+            owner: subPlanner.name,
+            depth: depth,
+            maxDepth: maxDepth,
+            recovery: recovery,
+            cache: &cache
+        )
+        if let key { cache.store(key, result, depth: depth) }
+        return result
+    }
+
+    /// Picks one goal from `goals` and returns it with a fully expanded plan
+    /// for it — the hierarchical counterpart of
+    /// `plan(from:goals:actions:selectingBy:)`.
+    ///
+    /// - `.priority` (default): try goals in descending `priority` and return
+    ///   the first whose hierarchy expands successfully.
+    /// - `.maxUtility`: expand a plan for every goal and return the one
+    ///   maximising `priority - flattened.totalCost`, the cost of the
+    ///   primitives actually executed.
+    ///
+    /// If no goal can be planned, the failure is that of the highest-priority
+    /// goal, or `.noPlan` when `goals` is empty.
+    public func planHierarchically<Primitive: GOAPAction>(
+        from start: State,
+        goals: [GOAPGoal<State>],
+        tasks: [GOAPTask<Primitive>],
+        selectingBy strategy: GoalSelectionStrategy = .priority,
+        maxDepth: Int = 16,
+        recovery: GOAPHierarchyRecovery = .none
+    ) -> Result<(goal: GOAPGoal<State>, plan: GOAPHierarchicalPlan<Primitive>), GOAPHierarchyError>
+    where Primitive.State == State {
+        var none = GOAPSubPlanCache<Primitive>.off
+        return planHierarchically(
+            from: start,
+            goals: goals,
+            tasks: tasks,
+            selectingBy: strategy,
+            maxDepth: maxDepth,
+            recovery: recovery,
+            cache: &none
+        )
+    }
+
+    /// Same as `planHierarchically(from:goals:tasks:selectingBy:maxDepth:recovery:)`,
+    /// with sub-planners expanded through `cache` — see `GOAPSubPlanCache`.
+    /// The goals share it: a sub-plan found while planning for one goal
+    /// serves the next.
+    public func planHierarchically<Primitive: GOAPAction>(
+        from start: State,
+        goals: [GOAPGoal<State>],
+        tasks: [GOAPTask<Primitive>],
+        selectingBy strategy: GoalSelectionStrategy = .priority,
+        maxDepth: Int = 16,
+        recovery: GOAPHierarchyRecovery = .none,
+        cache: inout GOAPSubPlanCache<Primitive>
+    ) -> Result<(goal: GOAPGoal<State>, plan: GOAPHierarchicalPlan<Primitive>), GOAPHierarchyError>
+    where Primitive.State == State {
+        var best: (goal: GOAPGoal<State>, plan: GOAPHierarchicalPlan<Primitive>)? = nil
+        var bestScore: Int? = nil
+        var firstFailure: GOAPHierarchyError? = nil
+
+        for goal in goals.sorted(by: { $0.priority > $1.priority }) {
+            let result = planHierarchically(
+                from: start,
+                goal: goal.conditions,
+                tasks: tasks,
+                maxDepth: maxDepth,
+                recovery: recovery,
+                cache: &cache
+            )
+            switch result {
+            case .success(let plan):
+                switch strategy {
+                case .priority:
+                    return .success((goal, plan))
+                case .maxUtility:
+                    let score = goal.utility(afterPaying: plan.flattened.totalCost)
+                    if bestScore.map({ score > $0 }) ?? true {
+                        bestScore = score
+                        best = (goal, plan)
+                    }
+                }
+            case .failure(let error):
+                if firstFailure == nil { firstFailure = error }
+            }
+        }
+
+        if let best { return .success(best) }
+        return .failure(firstFailure ?? .noPlan)
+    }
+
+    /// Plans one level of a hierarchy and expands its sub-planners. `owner` is
+    /// the sub-planner this level belongs to, or `nil` at the top.
+    private func planLevel<Primitive: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        tasksFor: (State) -> [GOAPTask<Primitive>],
+        owner: String?,
+        depth: Int,
+        maxDepth: Int,
+        recovery: GOAPHierarchyRecovery,
+        cache: inout GOAPSubPlanCache<Primitive>
+    ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
+    where Primitive.State == State {
+        // Sub-planners that failed to expand, by the state they failed in.
+        // A recovery search leaves them out at exactly that state.
+        var excluded: [State: Set<Int>] = [:]
+
+        func searchLevel(
+            from state: State
+        ) -> Result<GOAPPlan<GOAPIndexedTask<Primitive>>, GOAPSearchFailure> {
+            runSearch(from: state, goal: goal, actionsFor: { node in
+                let skip = excluded[node]
+                var offered: [GOAPIndexedTask<Primitive>] = []
+                for (index, task) in tasksFor(node).enumerated() where skip?.contains(index) != true {
+                    offered.append(GOAPIndexedTask(index: index, task: task))
+                }
+                return offered
+            }, trackingActions: false).result
+        }
+
+        // `pending` is the plan currently being walked; `cursor` the next step
+        // of it. `segmentStart` is where `pending` begins in `states`.
+        var pending: [GOAPIndexedTask<Primitive>]
+        switch searchLevel(from: start) {
+        case .success(let levelPlan):
+            pending = levelPlan.actions
+        case .failure(.unreachable):
+            if let owner {
+                return .failure(.refinementFailed(subPlanner: owner, depth: depth))
+            }
+            return .failure(.noPlan)
+        case .failure(.nodeLimitReached):
+            return .failure(.nodeLimitReached(subPlanner: owner, depth: depth))
+        }
+
+        var steps: [GOAPHierarchicalPlan<Primitive>.Step] = []
+        var states: [State] = [start]
+        var actual = start
+        var cursor = 0
+        var segmentStart = 0
+        var attemptsLeft = recovery.attempts
+
+        // The sub-planner whose expansion first left the walked part of
+        // `pending` in a state the remaining steps, as declared, can't run
+        // from. Falls back to the most recent expansion.
+        func culprit() -> String {
+            var latest = ""
+            for expanded in 0..<cursor {
+                guard case .subPlanner(let subPlanner) = pending[expanded].task else { continue }
+                latest = subPlanner.name
+                var state = states[segmentStart + expanded + 1]
+                var holds = true
+                for later in (expanded + 1)..<cursor {
+                    let task = pending[later].task
+                    guard state.satisfies(task.preconditions) else {
+                        holds = false
+                        break
+                    }
+                    state = state.applying(task.effects)
+                }
+                if holds {
+                    holds = cursor < pending.count
+                        ? state.satisfies(pending[cursor].task.preconditions)
+                        : state.satisfies(goal)
+                }
+                if !holds { return subPlanner.name }
+            }
+            return latest
+        }
+
+        while true {
+            let failure: GOAPHierarchyError
+            var failedTask: Int? = nil
+
+            if cursor == pending.count {
+                if actual.satisfies(goal) { break }
+                failure = .inconsistent(after: culprit(), depth: depth)
+            } else if !actual.satisfies(pending[cursor].task.preconditions) {
+                failure = .inconsistent(after: culprit(), depth: depth)
+            } else {
+                switch pending[cursor].task {
+                case .primitive(let action):
+                    actual = actual.applying(action.effects)
+                    steps.append(.primitive(action))
+                    states.append(actual)
+                    cursor += 1
+                    continue
+                case .subPlanner(let subPlanner):
+                    let expansion = expand(
+                        subPlanner,
+                        from: actual,
+                        depth: depth + 1,
+                        maxDepth: maxDepth,
+                        recovery: recovery,
+                        cache: &cache
+                    )
+                    switch expansion {
+                    case .success(let subPlan):
+                        actual = subPlan.states[subPlan.states.count - 1]
+                        steps.append(.subPlan(subPlanner, subPlan))
+                        states.append(actual)
+                        cursor += 1
+                        continue
+                    case .failure(let error):
+                        failure = error
+                        failedTask = pending[cursor].index
+                    }
                 }
             }
-            return best
+
+            // The level's plan doesn't work from here. Plan the rest again
+            // from the state actually reached, or give up.
+            guard attemptsLeft > 0 else { return .failure(failure) }
+            attemptsLeft -= 1
+            if let failedTask {
+                excluded[actual, default: []].insert(failedTask)
+            }
+            guard case .success(let rest) = searchLevel(from: actual) else {
+                return .failure(failure)
+            }
+            pending = rest.actions
+            cursor = 0
+            segmentStart = states.count - 1
         }
+
+        return .success(GOAPHierarchicalPlan(steps: steps, states: states))
+    }
+
+    /// What is wrong with `cost` as the cost of `action` in some state, or
+    /// `nil` when it is acceptable: not negative, and not below the action's
+    /// declared `minimumCost`.
+    static func costViolation<Action: GOAPAction>(
+        of action: Action,
+        cost: Int
+    ) -> String? where Action.State == State {
+        if cost < 0 {
+            return "action '\(action.name)' has negative cost \(cost)"
+        }
+        let minimum = action.minimumCost
+        if cost < minimum {
+            return "action '\(action.name)' costs \(cost), below its minimumCost of \(minimum)"
+        }
+        return nil
     }
 
     private func reconstruct<Action: GOAPAction>(
@@ -173,4 +780,21 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         }
         return (actions.reversed(), states.reversed())
     }
+}
+
+/// A task tagged with its position in the list its level offered for a state,
+/// so one particular sub-planner can be left out of a recovery search.
+private struct GOAPIndexedTask<Primitive: GOAPAction>: GOAPAction {
+    typealias State = Primitive.State
+
+    let index: Int
+    let task: GOAPTask<Primitive>
+
+    var name: String { task.name }
+    var cost: Int { task.cost }
+    var preconditions: State.Conditions { task.preconditions }
+    var effects: State.Effects { task.effects }
+    var minimumCost: Int { task.minimumCost }
+
+    func cost(in state: State) -> Int { task.cost(in: state) }
 }

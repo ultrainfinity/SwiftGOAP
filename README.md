@@ -18,11 +18,14 @@ That means you can change the world, add new actions, or shift the agent's goals
 - **Two world-state representations.**
   - `BooleanWorldState` — 64 boolean facts in a single `UInt64`. O(1) compares, O(1) updates, ideal for performance-critical agents.
   - `RichWorldState` — `[String: StateValue]` with bool / int / double / string values, supporting numeric conditions (`>=`, `<`, etc.) and effects (`add`, `subtract`).
-- **A\* planner** with closed-set optimisation, optimal-cost search, and a configurable expansion cap.
-- **`GOAPPlan` value type** carrying the action sequence, total cost, and the full trajectory of intermediate states.
+- **A\* planner** that looks for the cheapest plan, with a closed set, re-opening on a better path and a configurable expansion cap. (The one caveat to "cheapest" is in [Performance notes](#performance-notes).)
+- **Hierarchical planning.** Composite actions (`GOAPSubPlanner`) that are an action and a planner at once — a single step at the top level, a sub-plan of `GOAPTask` children beneath, with the sub-goal defaulting to the composite's own `effects`. Expand lazily with `refine` as execution reaches each composite, or the whole tree up front with `planHierarchically` — optionally through a `GOAPSubPlanCache`, so that agents meeting the same sub-problem do not search it twice.
+- **An agent that runs the plans.** `GOAPAgent` decides each frame which action should be running, from the world as you observe it: it follows the plan, notices when the world jumps ahead or falls back, plans again only when it has to, switches goals, routes around failed actions and resists flicker — as a plain `Sendable` value that never calls into your code.
+- **Search diagnostics.** `search` returns the plan together with everything the search found out: whether a missing plan means the goal is unreachable or the node limit was hit, how much work it took, how near the goal the actions get, and which actions never became applicable.
+- **`GOAPPlan` value type** carrying the action sequence, total cost, and the full trajectory of intermediate states — and able to say where to pick itself up in the world as observed (`resumeIndex`, `replayed`).
 - **Type-safe facts.** `BooleanWorldState` accepts any `RawRepresentable` whose `RawValue` is `Int`, so you can use enums instead of magic indices.
 - **Multi-goal support** with `.priority` (first-achievable) or `.maxUtility` (best `priority - cost`) selection strategies.
-- **Dynamic action cost.** Override `cost(in: State)` to let action weight depend on the world ("travel to X" varies by distance).
+- **Dynamic action cost.** Override `cost(in: State)` to let action weight depend on the world ("travel to X" varies by distance), and declare `minimumCost` so the planner can hold the cost function to its lower bound.
 - **Dynamic action sets.** Pass `actionsFor: (State) -> [Action]` instead of a static array — generate parameterised actions ("go to room R") at planning time.
 
 ## Installation
@@ -38,6 +41,8 @@ Then depend on the `SwiftGOAP` product:
 ```swift
 .target(name: "MyGame", dependencies: ["SwiftGOAP"])
 ```
+
+This README describes `main`. Release 0.1.0 has the planner, both world states, goals and dynamic costs and action sets; hierarchical planning, the sub-plan cache, search diagnostics, `minimumCost`, plan following and `GOAPAgent` come with the next release — see the [changelog](CHANGELOG.md). To use them before that, depend on `branch: "main"` instead of `from: "0.1.0"`.
 
 ## Quick start: combat AI with `BooleanWorldState`
 
@@ -103,9 +108,9 @@ let plan = planner.plan(from: start, goal: goal, actions: [drinkPotion])
 // plan?.totalCost == 3
 ```
 
-`StateValue` conforms to the literal protocols, so you can write `["health": 20]` instead of `["health": .integer(20)]`. Conditions support `equals`, `notEquals`, `greaterThan`, `greaterThanOrEqual`, `lessThan`, `lessThanOrEqual`. Effects support `set`, `add`, `subtract`.
+`StateValue` conforms to the literal protocols, so you can write `["health": 20]` instead of `["health": .integer(20)]`. Conditions support `equals`, `notEquals`, `greaterThan`, `greaterThanOrEqual`, `lessThan`, `lessThanOrEqual`; `equals` and `notEquals` compare numbers by value, so an integer `6` matches a real `6.0`. Effects support `set`, `add`, `subtract`.
 
-> **Note**: `.add` / `.subtract` require an existing numeric value (`.integer` or `.real`). Applying them to a `.bool` / `.text` fact, or to a missing key, traps with a precondition failure — catch this in development, not in production. Use `.set(.integer(0))` first to initialise a counter.
+> **Note**: `.add` / `.subtract` require an existing numeric value (`.integer` or `.real`). Applying them to a `.bool` / `.text` fact, or to a missing key, traps with a precondition failure — catch this in development, not in production. Use `.set(.integer(0))` first to initialise a counter. An `.integer` fact stays an integer while the delta is a whole number and the result fits in an `Int`; otherwise it becomes `.real`.
 
 ## Multiple goals
 
@@ -130,7 +135,7 @@ if let result = planner.plan(from: start, goals: [killEnemy, eatFood], actions: 
 }
 ```
 
-Default behaviour: try goals in descending priority order and return the first that has a plan. Pass `selectingBy: .maxUtility` to instead pick the goal that maximises `priority - plan.totalCost` — useful when an expensive high-priority goal should defer to a cheap low-priority one:
+Default behaviour: try goals in descending priority order and return the first that has a plan. Pass `selectingBy: .maxUtility` to instead pick the goal that maximises `priority - plan.totalCost` — useful when an expensive high-priority goal should defer to a cheap low-priority one. Among equal scores the goal listed first wins. Any `Int` is a valid priority, `Int.min` for a goal of last resort included:
 
 ```swift
 let result = planner.plan(
@@ -147,6 +152,8 @@ let result = planner.plan(
 
 ```swift
 struct CombatAction: GOAPAction {
+    typealias State = BooleanWorldState
+
     let name: String
     let cost: Int
     let preconditions: BooleanWorldState
@@ -158,33 +165,201 @@ struct CombatAction: GOAPAction {
 
 The planner returns `GOAPPlan<CombatAction>`, so you keep all that data through to execution.
 
-## Executing a plan
+## Dynamic cost
 
-The planner returns the action sequence; running it is up to you.
+Override `cost(in:)` when what an action costs depends on the world, and declare `minimumCost` — the least it can ever cost:
 
 ```swift
-guard let plan = planner.plan(from: currentWorldState, goal: goal, actions: actions) else {
-    return    // no plan exists right now
-}
+enum Door: Int { case hasKey, doorOpen }
 
-var state = currentWorldState
-for action in plan.actions {
-    guard state.satisfies(action.preconditions) else { break }   // world drifted, re-plan
-    perform(action)
-    state = state.applying(action.effects)
+struct OpenDoor: GOAPAction {
+    typealias State = BooleanWorldState
+
+    let name = "openDoor"
+    let cost = 1
+    let minimumCost = 1
+    let preconditions = BooleanWorldState.facts([(Door.doorOpen, false)])
+    let effects = BooleanWorldState.facts([(Door.doorOpen, true)])
+
+    // Picking the lock takes longer than turning a key.
+    func cost(in state: BooleanWorldState) -> Int {
+        state.get(Door.hasKey) == true ? 1 : 4
+    }
 }
 ```
 
-You can also use `plan.states` directly — it contains the start state, every intermediate state, and the goal-satisfying final state. Handy for visualisation and debugging.
+The planner holds the action to its bound. In a debug build, a step that costs less than its `minimumCost` stops the search with a precondition failure that names the action — a cost function that dips below what it promised is almost always a bug. In a release build the search carries on with the cost the step reported, so a shipped game does not go down over a cost function. A negative cost stops the search in every build. The bound defaults to 0, which promises nothing; `BasicAction` reports its fixed `cost`.
 
-When the world drifts (a door closes, ammo is taken), drop the plan and re-plan from the new state. Re-planning is cheap.
+The bound also saves work. Under `.maxUtility`, goals are planned from the highest priority down, and one whose priority, less the smallest `minimumCost` among the actions, cannot beat the best score so far is skipped without a search. The goal chosen is the same as if every goal had been planned, whatever order the goals are listed in. That holds as long as the bounds are true: in a release build with a cost below its bound, a goal skipped this way might have been the better one.
+
+## Executing a plan
+
+The planner returns the action sequence; running it is up to you. A plan's effects are predictions, so don't count actions off as you perform them — ask the plan where it stands in the world as it actually is:
+
+```swift
+// Each frame, with the state as observed right now:
+switch plan.resumeIndex(from: world.state, goal: goal) {
+case nil:
+    replan()                        // nothing left of the plan fits the world
+case plan.count:
+    finished()                      // the goal holds
+case let index?:
+    perform(plan.actions[index])    // the first action that is still needed
+}
+```
+
+`resumeIndex(from:goal:)` returns the latest point from which the rest of the plan, carried out from the observed state, still reaches the goal. It moves forward as actions complete, jumps ahead when the world gets there without the agent (someone hands over a loaded gun), and falls back when progress is undone. It returns `nil` when the world has drifted too far (a door closed, the ammo is gone) — the moment to plan again. No search runs. The check replays remainders of the plan with `satisfies` and `applying`: a number of calls that grows with the plan's length when each step needs what the one before it delivers, and with its square when later steps could already run in the observed state, as in a plan that repeats one action. That is microseconds for the plans GOAP usually produces; for one of hundreds of steps, call it when the observed state has changed rather than on every frame. The observed state has to hold every fact the remaining effects touch — an `.add` to a fact that is missing is a programmer error for `RichWorldState`, here as in planning.
+
+`plan.replayed(from:startingAt:)` re-simulates what is left from the observed state, which gives its real trajectory and, through `totalCost`, its real remaining cost. `plan.states` holds the trajectory predicted when the plan was made: the start state, every intermediate state, and the goal-satisfying final state. Handy for visualisation and debugging.
+
+## Running an agent
+
+`GOAPAgent` does that bookkeeping for you, and the rest of an agent's life with it: several goals, re-planning, failed actions. It is a value that never calls into your code — hand it the world as you observe it, and it tells you what to stop, what to begin and what to carry on with.
+
+```swift
+var agent = GOAPAgent(goals: [stayFed, patrol], actions: actions)
+
+// Each frame:
+let update = agent.update(observing: world.state)
+if let ended = update.ended     { stop(ended.action, ended.reason) }
+if let started = update.started { begin(started) }
+if let current = update.current { perform(current) }
+
+// When an action cannot be carried out and the world looks no different for it:
+agent.reportFailure(of: action)
+```
+
+- **The world is yours.** The agent keeps no model of the world; it never applies an effect to anything. An action ends when the observed world no longer needs it, so the agent moves on as work shows up, skips ahead when the world gets there by itself, falls back when progress is undone, and replaces its plan only when nothing left of it fits. A new plan that begins with the action already running does not restart it, so a goal can change without any action event; `update.goalChanged` says when it does.
+- **Goals are conditions to keep true.** A goal that holds is never pursued. The agent works on the best unsatisfied goal it can plan for, and looks again when the world changes: under `.priority` a strictly more important goal takes over; under `.maxUtility` one that beats the running goal's priority less its *remaining* cost. Call `setGoals` every frame if priorities depend on the world: plans already found are scored again, and no search runs because a priority moved.
+- **Failure is yours to report.** A failed action is left out of the plans for a while (doubling with each failure in a row, up to a ceiling you set), so the agent routes around it instead of planning straight back into it.
+- **The same question is not asked twice.** An unchanged world costs one state comparison per update, whether the agent is running, idle or stuck. The answer of the last search for a goal stands while the world, the actions, the planner and the bans are what they were. When only the world moved, a goal is searched again no more often than `retryInterval`, and a plan that still fits keeps standing for its goal that long; a goal that takes over is always planned for afresh first. `agent.diagnostics` keeps the `GOAPSearchReport` of every search that found no plan, and `update.search` says why a search ran.
+- **Time is yours too.** There is no clock: `update(observing:elapsed:)` adds what you pass to the agent's time. `inertia` keeps an action for a minimum time whatever the world says, so flickering facts do not make the agent twitch.
+
+Because the agent only returns values, it lives wherever you put it — a `@MainActor` view model, a SpriteKit scene, an actor. Actions and goals are identified by `name`, so give each a distinct one. The DocC article "Running an Agent" covers all of this in detail.
+
+## When there is no plan
+
+`plan` returns `nil` whether the goal is out of reach or the search simply ran out of nodes. `search` takes the same arguments and returns a `GOAPSearchReport`, which tells the two apart and shows what the search saw on the way:
+
+```swift
+let report = planner.search(from: start, goal: goal, actions: actions)
+
+switch report.result {
+case .success(let plan):
+    run(plan)
+case .failure(.nodeLimitReached):
+    // Cut short at `maxNodes`: a plan may still exist, so a higher limit can help.
+    print(report.statistics)    // e.g. "10000 expanded, 31846 generated, 9120 states reached, …"
+case .failure(.unreachable):
+    // Every reachable state was tried. `closest` is as far as the actions get…
+    print(report.closest.actions.map(\.name), report.remainingDistance)
+    // …and these never became applicable — the usual sign of a precondition nothing establishes.
+    print(report.inapplicableActions)
+}
+```
+
+`closest` is a plan to the reached state nearest the goal, and `remainingDistance` is how much of the goal is still unmet there — for the built-in states, the number of unsatisfied facts. `inapplicableActions` lists, by name, the actions that were offered and never applied in any expanded state. `statistics` counts expanded and generated states, distinct states reached, reopened states and the peak frontier. `print(report)` puts all of it on one line for a log.
+
+`search` finds the same plan as `plan`; `plan` skips the per-action bookkeeping, so keep it for the hot path and reach for `search` while building a domain or when a `nil` needs explaining.
+
+## Hierarchical planning
+
+A flat action set forces every step onto one level: "engage the enemy" is either a single opaque action or a dozen primitives all competing for the planner's attention. A composite action is both at once — an ordinary action to the level that contains it, sequenced by its `preconditions`, `effects`, and `cost`, and a planner of its own when execution reaches it. `GOAPSubPlanner` is the ready-made value type: its `children` are `GOAPTask`s, each either a primitive action or another sub-planner, so hierarchies nest to any depth. A composite of your own conforms to `GOAPCompositeAction`; wrap it in `GOAPSubPlanner(_:)` to use it in a task set.
+
+A sub-plan needs a goal, and the default falls out of the action itself: the composite's `effects`, pinned to the values they actually produce — `conditions(pinning:)` turns the declaration "the enemy ends up dead" into a target the children must deliver, whatever route they take. A relative effect becomes a bound rather than an exact value: "add 30 to health" asks for at least 30 more, so children that overshoot still satisfy it. The declared effects are a promise, not a recipe. Pass `subGoal:` to compute a different goal from the starting state — required for a custom `WorldState` that doesn't adopt `PinnableWorldState`.
+
+```swift
+typealias Prim = BasicAction<BooleanWorldState>
+
+enum Fact: Int { case hasGun, gunLoaded, enemyDead, atCover, reported }
+
+let pickupGun = Prim(
+    name: "pickupGun",
+    preconditions: BooleanWorldState.facts([(Fact.hasGun, false)]),
+    effects:       BooleanWorldState.facts([(Fact.hasGun, true)])
+)
+let loadGun = Prim(
+    name: "loadGun",
+    preconditions: BooleanWorldState.facts([(Fact.hasGun, true), (Fact.gunLoaded, false)]),
+    effects:       BooleanWorldState.facts([(Fact.gunLoaded, true)])
+)
+let shootEnemy = Prim(
+    name: "shootEnemy",
+    preconditions: BooleanWorldState.facts([(Fact.hasGun, true), (Fact.gunLoaded, true)]),
+    effects:       BooleanWorldState.facts([(Fact.gunLoaded, false), (Fact.enemyDead, true)])
+)
+let takeCover = Prim(
+    name: "takeCover",
+    preconditions: BooleanWorldState.facts([(Fact.atCover, false)]),
+    effects:       BooleanWorldState.facts([(Fact.atCover, true)])
+)
+let radioIn = Prim(
+    name: "radioIn",
+    preconditions: BooleanWorldState.facts([(Fact.enemyDead, true)]),
+    effects:       BooleanWorldState.facts([(Fact.reported, true)])
+)
+
+// One action at this level; a planner of its own beneath.
+let engage = GOAPSubPlanner<Prim>(
+    name: "engage",
+    preconditions: BooleanWorldState.facts([(Fact.atCover, true)]),
+    effects:       BooleanWorldState.facts([(Fact.enemyDead, true)]),
+    children: [.primitive(pickupGun), .primitive(loadGun), .primitive(shootEnemy)]
+)
+
+let start = BooleanWorldState.facts([
+    (Fact.hasGun, false), (Fact.gunLoaded, false), (Fact.enemyDead, false),
+    (Fact.atCover, false), (Fact.reported, false),
+])
+let goal = BooleanWorldState.facts([(Fact.reported, true)])
+
+let tasks: [GOAPTask<Prim>] = [
+    .primitive(takeCover), .subPlanner(engage), .primitive(radioIn),
+]
+
+let result = GOAPPlanner<BooleanWorldState>().planHierarchically(
+    from: start,
+    goal: goal,
+    tasks: tasks
+)
+
+let hierarchy = try result.get()
+// hierarchy.steps.count == 3   // takeCover, engage (with its own sub-plan), radioIn
+
+let plan = hierarchy.flattened
+// plan.actions.map(\.name) == ["takeCover", "pickupGun", "loadGun", "shootEnemy", "radioIn"]
+```
+
+`flattened` collapses the hierarchy into the executable `GOAPPlan` of primitives; the unflattened `steps` keep every sub-plan alongside the sub-planner that produced it, and `states` holds the trajectory of states each level actually moves through.
+
+Expanding the whole tree up front is one style; the other is lazy. Because `GOAPTask` conforms to `GOAPAction`, a plain `plan(from:goal:actions:)` accepts a mixed task set and treats each sub-planner as a single step — call `refine(_:from:)` when execution reaches it, and the sub-plan starts from the world as it actually is. The steps `refine` returns can themselves be sub-planners, so refine those in turn when execution reaches them. `refine` returns `nil` when the composite's preconditions don't hold or its children cannot reach the sub-goal. `planHierarchically` reports failure as a `GOAPHierarchyError`: `.noPlan` when the top level has no route to the goal, `.refinementFailed(subPlanner:depth:)` when a sub-plan falls short, `.inconsistent(after:depth:)` when the state an expansion actually reached breaks the next step or the level's goal, `.depthExceeded(subPlanner:depth:)` when expansion would nest past `maxDepth`, and `.nodeLimitReached(subPlanner:depth:)` when a search stopped at `maxNodes` before it could tell.
+
+Each level is planned from what its sub-planners declare, so a plan can stop working once they are expanded. Pass `recovery: .replan(maxAttempts:)` and the rest of that level is planned again from the state actually reached, routing around a sub-planner that could not be expanded. The containing level picks its route by a sub-planner's cost: give it a `dynamicCost:` closure, or call `withExpandedCost(using:)` to charge what its sub-plan really costs. `childrenFor:` and `planHierarchically(from:goal:tasksFor:)` generate tasks per state, and `planHierarchically(from:goals:tasks:selectingBy:)` chooses between several goals.
+
+Agents that plan again and again keep expanding the same sub-planners. A `GOAPSubPlanCache` remembers those expansions:
+
+```swift
+var cache = GOAPSubPlanCache<Prim>(relevantMasks: [
+    "engage": GOAPSubPlanCache.relevantMask(of: engage, sampleStates: [start]),
+])
+
+let cached = GOAPPlanner<BooleanWorldState>().planHierarchically(
+    from: start, goal: goal, tasks: tasks, cache: &cache
+)
+// cache.statistics.hits, .misses, .hitRate
+```
+
+The plan is the one you would get without the cache. A sub-planner is looked up by its name and by the part of the state its sub-hierarchy reads or writes, so agents that differ only in facts it ignores share an entry; cached steps are checked against the actual state before they are used, and `statistics.rejections` tells you if the mask is too narrow. The cache is a value: keep one per thread, actor or group of agents, and call `invalidate()` when a sub-planner's children, costs or goal change. It pays where sub-plans take real searching and the same few situations keep coming back; keyed by the whole state, or with every agent in a state of its own, it only adds work.
 
 ## Performance notes
 
 - `BooleanWorldState` operations are single 64-bit ALU ops. Plans of 5–10 actions over a dozen action types resolve in tens of microseconds.
 - The A\* loop uses a closed set with reopen-on-better-g, so stale frontier entries are discarded immediately instead of re-expanded.
-- The `GOAPPlanner.maxNodes` cap (default 10,000) protects against runaway searches if your action set has bad cycles or your heuristic is too weak.
+- The `GOAPPlanner.maxNodes` cap (default 10,000) protects against runaway searches if your action set has bad cycles or your heuristic is too weak. `search` reports `.nodeLimitReached` when the cap, rather than the goal, is what stopped it.
 - The default heuristic counts unsatisfied facts. It is fast and produces sensible plans, but is not strictly admissible when one action satisfies multiple facts at once. In rare cases the returned plan may be one action longer than truly optimal — the standard GOAP trade-off.
+- The planner is generic over your state and action types, and across a module boundary that generic code is not specialised for them unless you ask. Building with cross-module optimization — `swift build -c release -Xswiftc -cross-module-optimization` — made planning about five times faster on a benchmark of 60 random problems with 24 actions each (52 ms against 10 ms on Apple Silicon). Measure with your own domain.
+- `search` costs more than `plan`, because it keeps track of every action by name: about a quarter more on the same benchmark, and twice as much once cross-module optimization has made everything else cheap. Use `plan` where the report is not needed.
+- A `GOAPAgent` update in an unchanged world costs one state comparison, and the agent searches only when something a search depends on has moved. For hierarchies planned over and over, a `GOAPSubPlanCache` keyed by the facts each sub-planner reads replaces most sub-plan searches with a lookup; keyed by the whole state it only adds work.
 
 ## Benchmarks
 
