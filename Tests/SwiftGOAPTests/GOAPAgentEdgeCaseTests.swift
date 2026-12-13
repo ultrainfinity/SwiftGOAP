@@ -342,23 +342,23 @@ final class GOAPAgentEdgeCaseTests: XCTestCase {
     }
 
     func testRewrittenConditionsAreNoticedWhenTheyAreDictionaries() {
-        typealias Step = BasicAction<RichWorldState>
+        typealias Step = BasicAction<ReferenceRichWorldState>
         let never = Step(name: "never", preconditions: ["open": .equals(true)], effects: ["gold": .add(1)])
         let rest = Step(name: "rest", preconditions: [:], effects: ["rested": .set(true)])
         var agent = GOAPAgent(
-            goals: [GOAPGoal<RichWorldState>(name: "g", conditions: ["gold": .greaterThanOrEqual(1)])],
+            goals: [GOAPGoal<ReferenceRichWorldState>(name: "g", conditions: ["gold": .greaterThanOrEqual(1)])],
             actions: [never, rest]
         )
-        let world = RichWorldState(["open": false, "gold": 0, "rested": false])
+        let world = ReferenceRichWorldState(["open": false, "gold": 0, "rested": false])
         XCTAssertEqual(agent.update(observing: world).status, .stuck)
         let searches = agent.diagnostics.searchCount
 
         // The same goal again: nothing to do.
-        agent.setGoals([GOAPGoal<RichWorldState>(name: "g", conditions: ["gold": .greaterThanOrEqual(1)])])
+        agent.setGoals([GOAPGoal<ReferenceRichWorldState>(name: "g", conditions: ["gold": .greaterThanOrEqual(1)])])
         XCTAssertNil(agent.update(observing: world).search)
         XCTAssertEqual(agent.diagnostics.searchCount, searches)
 
-        agent.setGoals([GOAPGoal<RichWorldState>(name: "g", conditions: ["rested": .equals(true)])])
+        agent.setGoals([GOAPGoal<ReferenceRichWorldState>(name: "g", conditions: ["rested": .equals(true)])])
         XCTAssertEqual(events(agent.update(observing: world)), ["+rest"])
     }
 
@@ -990,9 +990,9 @@ final class GOAPAgentEdgeCaseTests: XCTestCase {
     // MARK: - Actions generated per state
 
     func testGeneratedActionsThatCarryTheirParameterInTheName() {
-        typealias Move = BasicAction<RichWorldState>
+        typealias Move = BasicAction<ReferenceRichWorldState>
         // From room n the only way on is to room n + 1.
-        let moves: @Sendable (RichWorldState) -> [Move] = { state in
+        let moves: @Sendable (ReferenceRichWorldState) -> [Move] = { state in
             guard case .integer(let room)? = state.values["room"], room < 3 else { return [] }
             return [Move(
                 name: "goTo(\(room + 1))",
@@ -1001,13 +1001,13 @@ final class GOAPAgentEdgeCaseTests: XCTestCase {
             )]
         }
         var agent = GOAPAgent(
-            goals: [GOAPGoal<RichWorldState>(name: "arrive", conditions: ["room": .equals(3)])],
+            goals: [GOAPGoal<ReferenceRichWorldState>(name: "arrive", conditions: ["room": .equals(3)])],
             actionsFor: moves
         )
 
         var log: [String] = []
         for room in 0...3 {
-            log += events(agent.update(observing: RichWorldState(["room": .integer(room)])))
+            log += events(agent.update(observing: ReferenceRichWorldState(["room": .integer(room)])))
         }
         XCTAssertEqual(log, [
             "+goTo(1)", "-goTo(1):completed", "+goTo(2)", "-goTo(2):completed", "+goTo(3)", "-goTo(3):completed",
@@ -1015,9 +1015,9 @@ final class GOAPAgentEdgeCaseTests: XCTestCase {
         XCTAssertEqual(agent.status, .idle)
 
         // A failed generated action is banned by the name it carried.
-        agent.update(observing: RichWorldState(["room": 0]))
+        agent.update(observing: ReferenceRichWorldState(["room": 0]))
         agent.reportFailure(of: agent.currentAction!)
-        XCTAssertEqual(agent.update(observing: RichWorldState(["room": 0])).status, .stuck)
+        XCTAssertEqual(agent.update(observing: ReferenceRichWorldState(["room": 0])).status, .stuck)
         XCTAssertEqual(agent.diagnostics.bannedActions.map(\.name), ["goTo(1)"])
     }
 

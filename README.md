@@ -17,7 +17,7 @@ That means you can change the world, add new actions, or shift the agent's goals
 - **Sendable everywhere.** All public types conform to `Sendable` — ready for Swift 6 strict concurrency.
 - **Two world-state representations.**
   - `BooleanWorldState` — 64 boolean facts in a single `UInt64`. O(1) compares, O(1) updates, ideal for performance-critical agents.
-  - `RichWorldState` — `[String: StateValue]` with bool / int / double / string values, supporting numeric conditions (`>=`, `<`, etc.) and effects (`add`, `subtract`).
+  - `RichWorldState<Fact>` — booleans, numbers and strings over a list of facts you declare as an enum, with numeric conditions (`>=`, `<`, etc.) and effects (`add`, `subtract`). Boolean facts cost a bit each, and planning takes 1.2–1.6 times what it does on `BooleanWorldState`.
 - **A\* planner** that looks for the cheapest plan, with a closed set, re-opening on a better path and a configurable expansion cap. (The one caveat to "cheapest" is in [Performance notes](#performance-notes).)
 - **Hierarchical planning.** Composite actions (`GOAPSubPlanner`) that are an action and a planner at once — a single step at the top level, a sub-plan of `GOAPTask` children beneath, with the sub-goal defaulting to the composite's own `effects`. Expand lazily with `refine` as execution reaches each composite, or the whole tree up front with `planHierarchically` — optionally through a `GOAPSubPlanCache`, so that agents meeting the same sub-problem do not search it twice.
 - **An agent that runs the plans.** `GOAPAgent` decides each frame which action should be running, from the world as you observe it: it follows the plan, notices when the world jumps ahead or falls back, plans again only when it has to, switches goals, routes around failed actions and resists flicker — as a plain `Sendable` value that never calls into your code.
@@ -88,29 +88,52 @@ Add a `repairGun` action and the planner uses it whenever it's the cheapest path
 
 ## Numeric goals with `RichWorldState`
 
+When the world has quantities or names, declare its facts as an enum and say what kind each one is:
+
+```swift
+enum Hero: Int, RichFact {
+    case health, potions, poisoned, location
+
+    var kind: FactKind {
+        switch self {
+        case .health, .potions: return .number
+        case .poisoned:         return .bool
+        case .location:         return .text
+        }
+    }
+
+    static let schema = RichSchema<Hero>()
+}
+```
+
+The `switch` is exhaustive, so a fact added later without a kind does not compile. The last line has to be a `static let`: it is where the layout of the state is worked out, once.
+
 Heal until full, using a finite supply of potions:
 
 ```swift
-let drinkPotion = BasicAction<RichWorldState>(
+let drinkPotion = BasicAction<RichWorldState<Hero>>(
     name: "drinkPotion",
     cost: 1,
-    preconditions: ["potions": .greaterThan(0)],
-    effects:       ["health": .add(30), "potions": .subtract(1)]
+    preconditions: [.potions: .greaterThan(0), .poisoned: false],
+    effects:       [.health: .add(30), .potions: .subtract(1)]
 )
 
-let start = RichWorldState(["health": 20, "potions": 5])
-let goal: [String: StateCondition] = ["health": .greaterThanOrEqual(100)]
+let start: RichWorldState<Hero> = [.health: 20, .potions: 5, .poisoned: false, .location: "camp"]
 
-let planner = GOAPPlanner<RichWorldState>()
-let plan = planner.plan(from: start, goal: goal, actions: [drinkPotion])
+let planner = GOAPPlanner<RichWorldState<Hero>>()
+let plan = planner.plan(from: start, goal: [.health: .atLeast(100)], actions: [drinkPotion])
 
 // plan?.count == 3              // (20 → 50 → 80 → 110)
 // plan?.totalCost == 3
+// plan?.states.last?[.health] == .integer(110)
+// plan?.states.last?.number(.potions) == 2
 ```
 
-`StateValue` conforms to the literal protocols, so you can write `["health": 20]` instead of `["health": .integer(20)]`. Conditions support `equals`, `notEquals`, `greaterThan`, `greaterThanOrEqual`, `lessThan`, `lessThanOrEqual`; `equals` and `notEquals` compare numbers by value, so an integer `6` matches a real `6.0`. Effects support `set`, `add`, `subtract`.
+A bare value in a condition means "equals it", and in an effect "set to it", so `.poisoned: false` is a condition in one place and an effect in another. Conditions support `equals`, `notEquals`, `greaterThan`, `greaterThanOrEqual` (also spelled `atLeast`), `lessThan`, `lessThanOrEqual` (`atMost`); `equals` and `notEquals` compare numbers by value, so an integer `6` matches a real `6.0`. Effects support `set`, `add`, `subtract`.
 
-> **Note**: `.add` / `.subtract` require an existing numeric value (`.integer` or `.real`). Applying them to a `.bool` / `.text` fact, or to a missing key, traps with a precondition failure — catch this in development, not in production. Use `.set(.integer(0))` first to initialise a counter. An `.integer` fact stays an integer while the delta is a whole number and the result fits in an `Int`; otherwise it becomes `.real`.
+Read a fact with `state[.health]`, which gives a `StateValue?`, or with `bool(_:)`, `number(_:)`, `integer(_:)` and `text(_:)`. A fact that was never given a value is unknown, and an unknown fact satisfies no condition — not even `.notEquals`.
+
+> **Note**: a condition or an effect that does not fit its fact's kind — a threshold on a boolean fact, `.add` on a text fact, a string set into a number — stops the program where the action is created, not later in the middle of a search. `.add` and `.subtract` on a numeric fact that is still unknown stop it when they are applied: use `.set` first to initialise a counter. A numeric fact stays an integer while the amount added is whole and the result fits in an `Int`; otherwise it becomes a real.
 
 ## Multiple goals
 
@@ -375,22 +398,26 @@ A selection from an Apple M4 (ordinary release build, Swift 6, medians):
 
 | | `BooleanWorldState` | `RichWorldState` | |
 |---|---:|---:|---:|
-| `satisfies`, 2 conditions | 2.5 ns | 53 ns | 21× |
-| `applying`, 2 effects | 1.7 ns | 175 ns | 100× |
-| `heuristicDistance`, 4 conditions | 1.7 ns | 114 ns | 67× |
-| hash | 17 ns | 234 ns | 14× |
-| plan, 3 steps of 5 actions | 2.0 µs | 13 µs | 6.4× |
-| plan, chain of 10 steps | 3.0 µs | 37 µs | 13× |
-| plan, 1 step of 30 actions, state of 16 facts | 4.9 µs | 87 µs | 18× |
-| the same, state of 64 facts | 4.8 µs | 272 µs | 57× |
-| plan, 8 steps of 72 actions, state of 40 facts | 0.70 ms | 27 ms | 38× |
-| no plan, 1024 states searched | 0.34 ms | 5.5 ms | 16× |
-| 20 random problems, 24 actions each | 3.4 ms | 66 ms | 20× |
+| `satisfies`, 2 conditions | 2.6 ns | 4.8 ns | 1.9× |
+| `applying`, 2 effects | 1.7 ns | 5.7 ns | 3.3× |
+| `heuristicDistance`, 4 conditions | 1.7 ns | 3.5 ns | 2.0× |
+| hash | 17 ns | 16 ns | 0.9× |
+| plan, 3 steps of 5 actions | 2.0 µs | 2.6 µs | 1.3× |
+| plan, chain of 10 steps | 3.0 µs | 4.5 µs | 1.5× |
+| plan, chain of 20 steps | 5.4 µs | 8.5 µs | 1.6× |
+| plan, 1 step of 30 actions, state of 16 facts | 4.9 µs | 6.7 µs | 1.4× |
+| the same, state of 64 facts | 4.8 µs | 6.8 µs | 1.4× |
+| the same, state of 200 facts | — | 7.7 µs | |
+| plan, 8 steps of 72 actions, state of 40 facts | 0.70 ms | 1.00 ms | 1.4× |
+| no plan, 1024 states searched | 0.34 ms | 0.46 ms | 1.4× |
+| 20 random problems, 24 actions each | 3.3 ms | 4.2 ms | 1.2× |
 
-The single operations are timed through the `WorldState` protocol, as generic code that has not been compiled for the state reaches them. The planner is compiled for your state, and there the three `BooleanWorldState` operations cost 0.5–0.7 ns.
+The single operations are timed through the `WorldState` protocol, as generic code that has not been compiled for the state reaches them. The planner is compiled for your state, and there the three `BooleanWorldState` operations cost 0.5–0.7 ns. The `RichWorldState` columns are boolean facts, so that the two can be set side by side; numbers follow.
 
-| With `BooleanWorldState` | |
+| | |
 |---|---:|
+| `RichWorldState`: a trader's errand, 8 steps over 30 flags and 6 numbers | 0.26 ms |
+| `RichWorldState`: crafting three tools, every step arithmetic | 39 µs |
 | choosing among 8 goals by utility, 8 searches | 24 µs |
 | 20 random problems with `search` instead of `plan` | 6.8 ms |
 | hierarchical plan, two nested sub-planners | 6.4 µs |
@@ -402,13 +429,13 @@ The single operations are timed through the `WorldState` protocol, as generic co
 
 What the numbers say:
 
-1. **An operation on a `BooleanWorldState` is a nanosecond or two; on a `RichWorldState`, tens to hundreds**, because every one of them goes through a dictionary.
-2. **On whole plans `RichWorldState` is 6 to 20 times slower on small states, and more as the state grows**: it copies all of its facts for every action it tries, so the same search over a state four times as large takes three times as long, where `BooleanWorldState` does not notice.
-3. **Nothing has to be switched on to get these numbers.** The hot paths are `@inlinable`, so an ordinary release build compiles the planner and the agent for your types. Before that was so, the same build was 4–6 times slower at planning with `BooleanWorldState` and 10 times slower at running a crowd.
+1. **An operation on a state is a few nanoseconds on either representation.**
+2. **A plan on `RichWorldState` takes 1.2 to 1.6 times what it does on `BooleanWorldState`**, and that does not grow with the state: a boolean fact is a bit, so the same search over 200 facts takes 7.7 µs against 6.7 µs over 16. Numbers cost more than booleans, since a state that changes one takes storage of its own.
+3. **Nothing has to be switched on to get these numbers.** The hot paths are `@inlinable`, so an ordinary release build compiles the planner and the agent for your types.
 4. **A crowd is cheap.** A frame for 2000 agents on patrol — one in four finishing a step, one in four seeing something change, one in forty planning — takes about a millisecond: half a microsecond an agent.
 5. **The sub-plan cache takes four tenths off a hierarchical plan when keyed by the facts its sub-planners read**, and makes it 1.6 times as slow when keyed by the whole state for a crowd in which no state recurs.
 
-Pick `BooleanWorldState` when your facts are all boolean and many agents plan every frame. Pick `RichWorldState` when you need numbers (health, ammunition, resources) or facts that are not known in advance.
+Pick `BooleanWorldState` when your facts are all boolean and there are at most 64 of them. Pick `RichWorldState` when you need numbers (health, ammunition, resources), names, or more facts than that; a plan then takes 1.2 to 1.6 times as long.
 
 ## Why this exists
 

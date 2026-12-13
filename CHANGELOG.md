@@ -24,6 +24,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **`RichWorldState` is rebuilt on a fixed list of facts, and planning on it is 4 to 100 times faster ([#22](https://github.com/ultrainfinity/SwiftGOAP/issues/22)). This changes its API.** It was a `[String: StateValue]` dictionary: every operation hashed strings, every successor copied the whole dictionary, and a state cost more the more facts it held. It is now `RichWorldState<Fact>`, where `Fact` is a type of your own that lists the facts and says whether each is a boolean, a number or text. Boolean facts are bits, numbers and text take a word each, the hash is kept up to date as effects are applied, and conditions and effects are resolved to places in the state once, when an action is made. On an Apple M4 a plan of 8 steps among 72 actions over 40 facts takes 1.0 ms, down from 26.6 ms; the same one-step search costs 6.7 µs over 16 facts and 7.7 µs over 200, where it used to cost 86 µs and 913 µs; a plan with arithmetic at every step takes 39 µs, down from 145 µs. A plan now takes 1.2 to 1.6 times what it does on `BooleanWorldState`, where it took 6 to 57 times as long. What was not held back by the state gains less: `resumeIndex` is twice as fast, an agent's errand of ten actions 4.6 times, and an agent's update on an unchanged world, which compares two states and does little else, is about as it was (131 ns to 115 ns).
+
+  **Migration.** Declare the facts, then replace string keys with them:
+
+  ```swift
+  enum Hero: Int, RichFact {
+      case health, potions, poisoned
+
+      var kind: FactKind {
+          switch self {
+          case .health, .potions: return .number
+          case .poisoned:         return .bool
+          }
+      }
+
+      static let schema = RichSchema<Hero>()   // required, and has to be a `static let`
+  }
+  ```
+
+  | Before | After |
+  |---|---|
+  | `RichWorldState(["health": 20])` | `RichWorldState<Hero>([.health: 20])`, or a literal: `let s: RichWorldState<Hero> = [.health: 20]` |
+  | `BasicAction<RichWorldState>` | `BasicAction<RichWorldState<Hero>>` |
+  | `["health": .greaterThanOrEqual(100)]` as `[String: StateCondition]` | `[.health: .atLeast(100)]` as `RichConditions<Hero>` |
+  | `["health": .add(30)]` as `[String: StateEffect]` | `[.health: .add(30)]` as `RichEffects<Hero>` |
+  | `["alive": .equals(true)]`, `["alive": .set(true)]` | still valid; `[.alive: true]` means the same in either place |
+  | `state.values["health"]` | `state[.health]`, or `state.number(.health)`, `integer(_:)`, `bool(_:)`, `text(_:)` |
+  | `state.values["health"] = 5` | `state[.health] = 5`; `nil` makes the fact unknown |
+  | `state.values` | `state.values`, now `[Hero: StateValue]` and read-only |
+  | `goal["health"] = .greaterThan(5)` on a dictionary of conditions | `var written = goal.conditions; written[.health] = .greaterThan(5); goal = RichConditions(written)` — conditions and effects are made whole; `conditions` and `effects` read them back |
+
+  `StateValue`, `StateCondition` and `StateEffect` are unchanged, and gain literals (`true`, `5`, `0.5`, `"text"` as a condition or an effect) and `.atLeast` / `.atMost`. A fact type need not be an enum: any type that lists its values and numbers them from 0 will do, so facts read from a file at launch are served by a struct wrapping an index. Facts whose names are not known until the program runs are no longer supported.
+
+  **What behaves differently.** Everything else is as before, and is held to it by tests that run the same problems on the old implementation and the new: an unknown fact satisfies no condition, `.equals` treats an integer and a real of the same value as equal while they remain different states, integers stay integers where they can.
+  - A condition or an effect that does not fit its fact's kind — a threshold on a boolean, `.add` on text, a string set into a number — stops the program when the action is made. A condition of the wrong kind used to be `false`, `.add` on a fact that held no number stopped the program when the effect was applied, and a value of another kind set into a fact replaced what was there.
+  - A state holding a NaN is equal to itself. It was not, so a search that reached one could not find it again in its own tables.
+  - `-0.0` is stored, and read back, as `0.0`. The two were already equal.
+  - The same fact given twice in one list of conditions or effects stops the program. A dictionary literal already did.
+  - Conditions are compared by what they ask: on a boolean fact `.notEquals(true)` equals `.equals(false)`, since an unknown fact fails both, and reads back as `.equals(false)`.
+  - A `schema` declared as a computed property works and is slower, by a third on a plan in our measurement; a debug build stops with a message when conditions or effects are made over such a type.
 - The library is fast without cross-module optimization. The hot paths — every operation of `BooleanWorldState`, the search and its priority queue, hierarchical expansion, plan following, `GOAPAgent.update` and the lookups of `GOAPSubPlanCache` — are `@inlinable`, so an ordinary release build of a client compiles them for the client's own state and action types. On an Apple M4 that makes planning with `BooleanWorldState` 3.7–6.3 times faster, choosing among several goals about 5 times, hierarchies and the cache about 4 times, an agent update 4–18 times, and a frame for a crowd of 2000 agents 10 times (10.9 ms to 1.09 ms); `RichWorldState` planning gains 1.1–1.6 times. Cross-module optimization now changes nothing on the benchmark suite beyond a tenth either way in a few benchmarks. No public API changed: what inlined code needs to reach is internal and `@usableFromInline`, and the read-only properties of `BooleanWorldState`, `GOAPAgent`, `GOAPAgentDiagnostics` and `GOAPSubPlanCache.Statistics` read internal storage instead of being stored themselves; `print` and `dump` show those types under the same names as before. Bodies marked `@inlinable` are compiled into clients, so a client picks up a change to them when it is rebuilt. What this costs a client: a clean release build of the benchmark suite takes about 40% more compiler time (11 s to 15 s of processor time), and its binary is 29% larger, since it now holds the planner and the agent compiled for its own types; a debug build runs as before. Two things follow the client's build settings that used to follow the library's: checks written with `precondition` in inlined code — a negative action cost, a fact index outside `0..<64`, a negative `elapsed`, a plan whose states do not match its actions — are dropped by a client built with `-Ounchecked`, as the standard library's are; and the library no longer builds with `-enable-library-evolution`, which it happened to before.
 - `StateCondition.equals` / `.notEquals` now compare an `.integer` and a `.real` by numeric value, so `.equals(6)` matches a fact holding `6.0`. Values of the same case, and non-numeric values, compare exactly as before.
 - `.maxUtility` plans goals from the highest priority down, so the goals most likely to set a high bar come first and as many of the rest as possible are skipped without a search. How much work is saved no longer depends on the order of `goals`: with the best goal listed last, eight one-step goals took eight searches and now take one. The goal chosen is unchanged, ties included — among equal scores the one listed first still wins ([#13](https://github.com/ultrainfinity/SwiftGOAP/issues/13)).

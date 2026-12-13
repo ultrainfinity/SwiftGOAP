@@ -2,23 +2,39 @@ import SwiftGOAP
 // Deliberately no Foundation import — see Package.swift.
 
 // Numeric effects on `RichWorldState`: whole and fractional deltas, both
-// signs, and a delta no `Int` can hold.
-let mine = BasicAction<RichWorldState>(
+// signs, and a delta no `Int` can hold. The facts are an enum with its schema
+// in a `static let`, as a client declares them.
+enum Dig: Int, RichFact {
+    case gold, stamina, heat, tired, site
+
+    var kind: FactKind {
+        switch self {
+        case .gold, .stamina, .heat: return .number
+        case .tired: return .bool
+        case .site: return .text
+        }
+    }
+
+    static let schema = RichSchema<Dig>()
+}
+
+let mine = BasicAction<RichWorldState<Dig>>(
     name: "mine", cost: 1,
-    preconditions: ["stamina": .greaterThanOrEqual(1)],
-    effects: ["gold": .add(1), "stamina": .subtract(1), "heat": .add(0.5)]
+    preconditions: [.stamina: .atLeast(1), .tired: false, .site: "quarry"],
+    effects: [.gold: .add(1), .stamina: .subtract(1), .heat: .add(0.5)]
 )
-let rich = GOAPPlanner<RichWorldState>().plan(
-    from: RichWorldState(["gold": 0, "stamina": 5, "heat": 0.0]),
-    goal: ["gold": .greaterThanOrEqual(3)],
+let rich = GOAPPlanner<RichWorldState<Dig>>().plan(
+    from: [.gold: 0, .stamina: 5, .heat: 0.0, .tired: false, .site: "quarry"],
+    goal: [.gold: .atLeast(3)],
     actions: [mine]
 )
 precondition(rich?.count == 3, "expected three 'mine' steps")
-precondition(rich?.states.last?.values["gold"] == .integer(3), "whole deltas keep an integer fact an integer")
-precondition(rich?.states.last?.values["heat"] == .real(1.5), "fractional deltas add up on a real fact")
+precondition(rich?.states.last?[.gold] == .integer(3), "whole deltas keep an integer fact an integer")
+precondition(rich?.states.last?[.heat] == .real(1.5), "fractional deltas add up on a real fact")
+precondition(rich?.states.last?.text(.site) == "quarry", "a text fact is carried along")
 
-let huge = RichWorldState(["gold": 0]).applying(["gold": .add(1e20)])
-precondition(huge.values["gold"] == .real(1e20), "a delta no Int can hold makes the fact real")
+let huge = RichWorldState<Dig>([.gold: 0]).applying([.gold: .add(1e20)])
+precondition(huge[.gold] == .real(1e20), "a delta no Int can hold makes the fact real")
 
 // The bit-mask state and a two-level hierarchy.
 typealias Prim = BasicAction<BooleanWorldState>

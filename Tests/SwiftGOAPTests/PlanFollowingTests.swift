@@ -119,15 +119,15 @@ final class PlanFollowingTests: XCTestCase {
 
     // MARK: - Relative effects
 
-    private func potionPlan() -> (plan: GOAPPlan<BasicAction<RichWorldState>>, goal: [String: StateCondition]) {
-        let drink = BasicAction<RichWorldState>(
+    private func potionPlan() -> (plan: GOAPPlan<BasicAction<ReferenceRichWorldState>>, goal: [String: StateCondition]) {
+        let drink = BasicAction<ReferenceRichWorldState>(
             name: "drinkPotion",
             preconditions: ["potions": .greaterThan(0)],
             effects: ["health": .add(30), "potions": .subtract(1)]
         )
         let goal: [String: StateCondition] = ["health": .greaterThanOrEqual(100)]
-        let plan = GOAPPlanner<RichWorldState>().plan(
-            from: RichWorldState(["health": 20, "potions": 5]), goal: goal, actions: [drink]
+        let plan = GOAPPlanner<ReferenceRichWorldState>().plan(
+            from: ReferenceRichWorldState(["health": 20, "potions": 5]), goal: goal, actions: [drink]
         )
         return (plan!, goal)
     }
@@ -136,25 +136,25 @@ final class PlanFollowingTests: XCTestCase {
         let (plan, goal) = potionPlan()
         XCTAssertEqual(plan.count, 3)    // 20 → 50 → 80 → 110
 
-        XCTAssertEqual(plan.resumeIndex(from: RichWorldState(["health": 20, "potions": 5]), goal: goal), 0)
-        XCTAssertEqual(plan.resumeIndex(from: RichWorldState(["health": 50, "potions": 4]), goal: goal), 1)
-        XCTAssertEqual(plan.resumeIndex(from: RichWorldState(["health": 80, "potions": 3]), goal: goal), 2)
-        XCTAssertEqual(plan.resumeIndex(from: RichWorldState(["health": 110, "potions": 2]), goal: goal), 3)
+        XCTAssertEqual(plan.resumeIndex(from: ReferenceRichWorldState(["health": 20, "potions": 5]), goal: goal), 0)
+        XCTAssertEqual(plan.resumeIndex(from: ReferenceRichWorldState(["health": 50, "potions": 4]), goal: goal), 1)
+        XCTAssertEqual(plan.resumeIndex(from: ReferenceRichWorldState(["health": 80, "potions": 3]), goal: goal), 2)
+        XCTAssertEqual(plan.resumeIndex(from: ReferenceRichWorldState(["health": 110, "potions": 2]), goal: goal), 3)
     }
 
     func testPartialProgressCountsOnlyOnceItIsEnough() {
         let (plan, goal) = potionPlan()
         // 30 + 2 × 30 = 90 falls short: all three drinks are still needed.
-        XCTAssertEqual(plan.resumeIndex(from: RichWorldState(["health": 30, "potions": 5]), goal: goal), 0)
+        XCTAssertEqual(plan.resumeIndex(from: ReferenceRichWorldState(["health": 30, "potions": 5]), goal: goal), 0)
         // 45 + 2 × 30 = 105 is enough: the first drink no longer is.
-        XCTAssertEqual(plan.resumeIndex(from: RichWorldState(["health": 45, "potions": 5]), goal: goal), 1)
+        XCTAssertEqual(plan.resumeIndex(from: ReferenceRichWorldState(["health": 45, "potions": 5]), goal: goal), 1)
     }
 
     func testRunningOutOfAResourceBreaksThePlan() {
         let (plan, goal) = potionPlan()
         // One potion left: neither one more drink (80) nor two (no potion for
         // the second) gets to 100.
-        XCTAssertNil(plan.resumeIndex(from: RichWorldState(["health": 50, "potions": 1]), goal: goal))
+        XCTAssertNil(plan.resumeIndex(from: ReferenceRichWorldState(["health": 50, "potions": 1]), goal: goal))
     }
 
     // MARK: - Any WorldState
@@ -306,23 +306,23 @@ final class PlanFollowingTests: XCTestCase {
         var applying = 0
     }
 
-    /// A `RichWorldState` that counts the calls made on it and its successors.
+    /// A `ReferenceRichWorldState` that counts the calls made on it and its successors.
     private struct Watched: WorldState {
-        var base: RichWorldState
+        var base: ReferenceRichWorldState
         let calls: Calls
 
         static func == (lhs: Watched, rhs: Watched) -> Bool { lhs.base == rhs.base }
         func hash(into hasher: inout Hasher) { hasher.combine(base) }
 
-        func satisfies(_ conditions: RichWorldState.Conditions) -> Bool {
+        func satisfies(_ conditions: ReferenceRichWorldState.Conditions) -> Bool {
             calls.satisfies += 1
             return base.satisfies(conditions)
         }
-        func applying(_ effects: RichWorldState.Effects) -> Watched {
+        func applying(_ effects: ReferenceRichWorldState.Effects) -> Watched {
             calls.applying += 1
             return Watched(base: base.applying(effects), calls: calls)
         }
-        func heuristicDistance(to conditions: RichWorldState.Conditions) -> Int {
+        func heuristicDistance(to conditions: ReferenceRichWorldState.Conditions) -> Int {
             base.heuristicDistance(to: conditions)
         }
     }
@@ -345,19 +345,19 @@ final class PlanFollowingTests: XCTestCase {
                 effects: ["step": .set(.integer(i + 1))]
             )
         }
-        let chain = plan(of: steps, from: Watched(base: RichWorldState(["step": 0]), calls: calls))
-        let goal: RichWorldState.Conditions = ["step": .equals(.integer(length))]
+        let chain = plan(of: steps, from: Watched(base: ReferenceRichWorldState(["step": 0]), calls: calls))
+        let goal: ReferenceRichWorldState.Conditions = ["step": .equals(.integer(length))]
 
         calls.satisfies = 0
         calls.applying = 0
-        let index = chain.resumeIndex(from: Watched(base: RichWorldState(["step": 1]), calls: calls), goal: goal)
+        let index = chain.resumeIndex(from: Watched(base: ReferenceRichWorldState(["step": 1]), calls: calls), goal: goal)
         XCTAssertEqual(index, 1)
         XCTAssertLessThanOrEqual(calls.satisfies + calls.applying, 3 * length)
 
         // A plan that no longer fits is dismissed more cheaply still.
         calls.satisfies = 0
         calls.applying = 0
-        XCTAssertNil(chain.resumeIndex(from: Watched(base: RichWorldState(["step": -1]), calls: calls), goal: goal))
+        XCTAssertNil(chain.resumeIndex(from: Watched(base: ReferenceRichWorldState(["step": -1]), calls: calls), goal: goal))
         XCTAssertLessThanOrEqual(calls.satisfies + calls.applying, 2 * length)
     }
 
@@ -369,15 +369,15 @@ final class PlanFollowingTests: XCTestCase {
         let drink = BasicAction<Watched>(name: "drink", preconditions: [:], effects: ["water": .add(1)])
         let drinks = plan(
             of: Array(repeating: drink, count: length),
-            from: Watched(base: RichWorldState(["water": 0]), calls: calls)
+            from: Watched(base: ReferenceRichWorldState(["water": 0]), calls: calls)
         )
-        let goal: RichWorldState.Conditions = ["water": .greaterThanOrEqual(Double(length))]
+        let goal: ReferenceRichWorldState.Conditions = ["water": .greaterThanOrEqual(Double(length))]
 
         for observed in [1, -1] {
             calls.satisfies = 0
             calls.applying = 0
             let index = drinks.resumeIndex(
-                from: Watched(base: RichWorldState(["water": .integer(observed)]), calls: calls), goal: goal
+                from: Watched(base: ReferenceRichWorldState(["water": .integer(observed)]), calls: calls), goal: goal
             )
             XCTAssertEqual(index, observed == 1 ? 1 : nil)
             XCTAssertLessThanOrEqual(calls.applying, length * (length + 1) / 2)

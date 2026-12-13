@@ -6,7 +6,7 @@ import SwiftGOAP
 // same costs.
 
 typealias Flat = BasicAction<BooleanWorldState>
-typealias Rich = BasicAction<RichWorldState>
+typealias Rich<Fact: RichFact> = BasicAction<RichWorldState<Fact>>
 
 /// A planning problem: where to start, what to reach, what there is to do.
 struct Problem<Action: GOAPAction> {
@@ -15,19 +15,35 @@ struct Problem<Action: GOAPAction> {
     let actions: [Action]
 }
 
-private func key(_ fact: Int) -> String { "f\(fact)" }
+// MARK: - Facts for a RichWorldState
 
-private func richState(_ facts: [(Int, Bool)]) -> RichWorldState {
-    RichWorldState(Dictionary(uniqueKeysWithValues: facts.map { (key($0.0), StateValue.bool($0.1)) }))
+/// A `RichWorldState` has its facts fixed by a type. The problems here are
+/// stated by fact number and come in many sizes, so they are given one type
+/// of boolean facts per size: `Flags40` is forty yes-or-no facts, numbered.
+/// The size is the size of the state — a schema of 200 facts is what "a
+/// state of 200 facts" means — so each problem uses the type that fits it.
+protocol Flags: RichFact {
+    init(rawValue: Int)
+    var rawValue: Int { get }
+    static var count: Int { get }
 }
 
-private func richConditions(_ facts: [(Int, Bool)]) -> [String: StateCondition] {
-    Dictionary(uniqueKeysWithValues: facts.map { (key($0.0), StateCondition.equals(.bool($0.1))) })
+extension Flags {
+    var factIndex: Int { rawValue }
+    var kind: FactKind { .bool }
+    static var allCases: [Self] { (0..<count).map { Self(rawValue: $0) } }
 }
 
-private func richEffects(_ facts: [(Int, Bool)]) -> [String: StateEffect] {
-    Dictionary(uniqueKeysWithValues: facts.map { (key($0.0), StateEffect.set(.bool($0.1))) })
-}
+struct Flags5: Flags { let rawValue: Int; static let count = 5; static let schema = RichSchema<Flags5>() }
+struct Flags6: Flags { let rawValue: Int; static let count = 6; static let schema = RichSchema<Flags6>() }
+struct Flags11: Flags { let rawValue: Int; static let count = 11; static let schema = RichSchema<Flags11>() }
+struct Flags14: Flags { let rawValue: Int; static let count = 14; static let schema = RichSchema<Flags14>() }
+struct Flags16: Flags { let rawValue: Int; static let count = 16; static let schema = RichSchema<Flags16>() }
+struct Flags21: Flags { let rawValue: Int; static let count = 21; static let schema = RichSchema<Flags21>() }
+struct Flags40: Flags { let rawValue: Int; static let count = 40; static let schema = RichSchema<Flags40>() }
+struct Flags64: Flags { let rawValue: Int; static let count = 64; static let schema = RichSchema<Flags64>() }
+struct Flags100: Flags { let rawValue: Int; static let count = 100; static let schema = RichSchema<Flags100>() }
+struct Flags200: Flags { let rawValue: Int; static let count = 200; static let schema = RichSchema<Flags200>() }
 
 /// A problem stated once, as lists of facts, and turned into either
 /// representation.
@@ -57,15 +73,21 @@ struct FactProblem {
         )
     }
 
-    var rich: Problem<Rich> {
-        Problem(
-            start: richState(start),
-            goal: richConditions(goal),
+    /// The problem on a `RichWorldState` whose facts are `Facts`, which has
+    /// to be exactly as large as the problem's state.
+    func rich<Facts: Flags>(_: Facts.Type) -> Problem<Rich<Facts>> {
+        precondition(start.count == Facts.count, "this problem has \(start.count) facts, \(Facts.self) has \(Facts.count)")
+        func keyed<Value>(_ list: [(Int, Bool)], _ make: (Bool) -> Value) -> [Facts: Value] {
+            Dictionary(uniqueKeysWithValues: list.map { (Facts(rawValue: $0.0), make($0.1)) })
+        }
+        return Problem(
+            start: RichWorldState(keyed(start) { .bool($0) }),
+            goal: RichConditions(keyed(goal) { .equals(.bool($0)) }),
             actions: steps.map {
                 Rich(
                     name: $0.name, cost: $0.cost,
-                    preconditions: richConditions($0.needs),
-                    effects: richEffects($0.gives)
+                    preconditions: RichConditions(keyed($0.needs) { .equals(.bool($0)) }),
+                    effects: RichEffects(keyed($0.gives) { .set(.bool($0)) })
                 )
             }
         )
@@ -206,24 +228,32 @@ enum Domains {
     /// Numbers, which only `RichWorldState` has: gather wood and ore, smelt,
     /// forge, until there are three tools. Effects add and subtract, the
     /// goal is a threshold, and the plan repeats actions.
-    static let crafting = Problem<Rich>(
-        start: RichWorldState(["wood": 0, "ore": 0, "ingots": 0, "tools": 0]),
-        goal: ["tools": .greaterThanOrEqual(3)],
+    static let crafting = Problem<Rich<Craft>>(
+        start: [.wood: 0, .ore: 0, .ingots: 0, .tools: 0],
+        goal: [.tools: .atLeast(3)],
         actions: [
-            Rich(name: "chop", cost: 1, preconditions: ["wood": .lessThan(4)], effects: ["wood": .add(2)]),
-            Rich(name: "mine", cost: 2, preconditions: ["ore": .lessThan(4)], effects: ["ore": .add(2)]),
+            Rich(name: "chop", cost: 1, preconditions: [.wood: .lessThan(4)], effects: [.wood: .add(2)]),
+            Rich(name: "mine", cost: 2, preconditions: [.ore: .lessThan(4)], effects: [.ore: .add(2)]),
             Rich(
                 name: "smelt", cost: 1,
-                preconditions: ["ore": .greaterThanOrEqual(1), "wood": .greaterThanOrEqual(1)],
-                effects: ["ore": .subtract(1), "wood": .subtract(1), "ingots": .add(1)]
+                preconditions: [.ore: .atLeast(1), .wood: .atLeast(1)],
+                effects: [.ore: .subtract(1), .wood: .subtract(1), .ingots: .add(1)]
             ),
             Rich(
                 name: "forge", cost: 1,
-                preconditions: ["ingots": .greaterThanOrEqual(1), "wood": .greaterThanOrEqual(1)],
-                effects: ["ingots": .subtract(1), "wood": .subtract(1), "tools": .add(1)]
+                preconditions: [.ingots: .atLeast(1), .wood: .atLeast(1)],
+                effects: [.ingots: .subtract(1), .wood: .subtract(1), .tools: .add(1)]
             ),
         ]
     )
+}
+
+/// What the crafting problem counts.
+enum Craft: Int, RichFact {
+    case wood, ore, ingots, tools
+
+    var kind: FactKind { .number }
+    static let schema = RichSchema<Craft>()
 }
 
 // MARK: - A state of mixed kinds
@@ -240,75 +270,85 @@ enum Domains {
 /// enough to be tried before the plan is found, and they are most of what
 /// the search does: it expands 108 nodes, and would expand 37 without them.
 enum Trade {
+    /// Thirty yes-or-no facts — four that matter and 26 chores — then six
+    /// numbers.
+    struct Fact: RichFact {
+        let rawValue: Int
+        var factIndex: Int { rawValue }
+        var kind: FactKind { rawValue < 30 ? .bool : .number }
+        static var allCases: [Fact] { (0..<36).map(Fact.init) }
+        static let schema = RichSchema<Fact>()
+
+        static let docked = Fact(rawValue: 0), atHome = Fact(rawValue: 1)
+        static let atMarket = Fact(rawValue: 2), hasCargo = Fact(rawValue: 3)
+        static func chore(_ number: Int) -> Fact { Fact(rawValue: 4 + number) }
+        static let credits = Fact(rawValue: 30), fuel = Fact(rawValue: 31), hull = Fact(rawValue: 32)
+        static let reputation = Fact(rawValue: 33), trips = Fact(rawValue: 34), cargoValue = Fact(rawValue: 35)
+    }
+
     /// An action whose cost may depend on the fuel left.
     struct Step: GOAPAction {
-        typealias State = RichWorldState
+        typealias State = RichWorldState<Fact>
 
-        let base: Rich
+        let base: Rich<Fact>
         let thirsty: Bool
 
         var name: String { base.name }
         var cost: Int { base.cost }
-        var preconditions: [String: StateCondition] { base.preconditions }
-        var effects: [String: StateEffect] { base.effects }
+        var preconditions: RichConditions<Fact> { base.preconditions }
+        var effects: RichEffects<Fact> { base.effects }
         var minimumCost: Int { base.cost }
 
-        func cost(in state: RichWorldState) -> Int {
-            guard thirsty, let fuel = state.values["fuel"]?.numeric, fuel < 20 else { return base.cost }
+        func cost(in state: RichWorldState<Fact>) -> Int {
+            guard thirsty, let fuel = state.number(.fuel), fuel < 20 else { return base.cost }
             return base.cost + 1
         }
     }
 
-    static let chores = (0..<26).map { "chore\($0)" }
-
-    static let start: RichWorldState = {
-        var values: [String: StateValue] = [
-            "docked": true, "atHome": true, "atMarket": false, "hasCargo": false,
-            "credits": 100, "fuel": 25, "hull": 100, "reputation": 0, "trips": 0, "cargoValue": 0,
+    static let start: RichWorldState<Fact> = {
+        var state: RichWorldState<Fact> = [
+            .docked: true, .atHome: true, .atMarket: false, .hasCargo: false,
+            .credits: 100, .fuel: 25, .hull: 100, .reputation: 0, .trips: 0, .cargoValue: 0,
         ]
-        for chore in chores { values[chore] = false }
-        return RichWorldState(values)
+        for chore in 0..<26 { state[.chore(chore)] = false }
+        return state
     }()
 
-    static let goal: [String: StateCondition] = [
-        "credits": .greaterThanOrEqual(170), "atHome": .equals(true), "docked": .equals(true),
-    ]
+    static let goal: RichConditions<Fact> = [.credits: .atLeast(170), .atHome: true, .docked: true]
 
     static let planLength = 8
 
     static let actions: [Step] = {
         func step(
             _ name: String, cost: Int = 1, thirsty: Bool = false,
-            _ needs: [String: StateCondition], _ gives: [String: StateEffect]
+            _ needs: RichConditions<Fact>, _ gives: RichEffects<Fact>
         ) -> Step {
             Step(base: Rich(name: name, cost: cost, preconditions: needs, effects: gives), thirsty: thirsty)
         }
         var all = [
             step("buyGoods",
-                 ["docked": .equals(true), "atHome": .equals(true), "hasCargo": .equals(false),
-                  "credits": .greaterThanOrEqual(50)],
-                 ["hasCargo": .set(true), "credits": .subtract(50), "cargoValue": .set(120)]),
-            step("undock", ["docked": .equals(true)], ["docked": .set(false)]),
-            step("dock", ["docked": .equals(false)], ["docked": .set(true)]),
+                 [.docked: true, .atHome: true, .hasCargo: false, .credits: .atLeast(50)],
+                 [.hasCargo: true, .credits: .subtract(50), .cargoValue: 120]),
+            step("undock", [.docked: true], [.docked: false]),
+            step("dock", [.docked: false], [.docked: true]),
             step("flyToMarket", cost: 3, thirsty: true,
-                 ["docked": .equals(false), "atHome": .equals(true), "fuel": .greaterThanOrEqual(10)],
-                 ["atHome": .set(false), "atMarket": .set(true), "fuel": .subtract(10), "hull": .subtract(1)]),
+                 [.docked: false, .atHome: true, .fuel: .atLeast(10)],
+                 [.atHome: false, .atMarket: true, .fuel: .subtract(10), .hull: .subtract(1)]),
             step("flyHome", cost: 3, thirsty: true,
-                 ["docked": .equals(false), "atMarket": .equals(true), "fuel": .greaterThanOrEqual(10)],
-                 ["atMarket": .set(false), "atHome": .set(true), "fuel": .subtract(10), "hull": .subtract(1),
-                  "trips": .add(1)]),
+                 [.docked: false, .atMarket: true, .fuel: .atLeast(10)],
+                 [.atMarket: false, .atHome: true, .fuel: .subtract(10), .hull: .subtract(1), .trips: .add(1)]),
             step("sellGoods",
-                 ["docked": .equals(true), "atMarket": .equals(true), "hasCargo": .equals(true)],
-                 ["hasCargo": .set(false), "credits": .add(120), "reputation": .add(1), "cargoValue": .set(0)]),
+                 [.docked: true, .atMarket: true, .hasCargo: true],
+                 [.hasCargo: false, .credits: .add(120), .reputation: .add(1), .cargoValue: 0]),
             step("refuel", cost: 2,
-                 ["docked": .equals(true), "credits": .greaterThanOrEqual(20), "fuel": .lessThanOrEqual(40)],
-                 ["fuel": .add(20), "credits": .subtract(20)]),
+                 [.docked: true, .credits: .atLeast(20), .fuel: .atMost(40)],
+                 [.fuel: .add(20), .credits: .subtract(20)]),
             step("repair", cost: 4,
-                 ["docked": .equals(true), "hull": .lessThan(100), "credits": .greaterThanOrEqual(10)],
-                 ["hull": .set(100), "credits": .subtract(10)]),
+                 [.docked: true, .hull: .lessThan(100), .credits: .atLeast(10)],
+                 [.hull: 100, .credits: .subtract(10)]),
         ]
-        for chore in chores.prefix(12) {
-            all.append(step("do " + chore, cost: 9, [chore: .equals(false)], [chore: .set(true)]))
+        for chore in 0..<12 {
+            all.append(step("do chore\(chore)", cost: 9, [.chore(chore): false], [.chore(chore): true]))
         }
         return all
     }()

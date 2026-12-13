@@ -37,13 +37,13 @@ final class GOAPPlannerTests: XCTestCase {
     // MARK: - Resource gathering (rich state with numeric)
 
     func testResourceGathering() {
-        let buyAxe = BasicAction<RichWorldState>(
+        let buyAxe = BasicAction<ReferenceRichWorldState>(
             name: "buyAxe",
             cost: 2,
             preconditions: ["hasAxe": .equals(false)],
             effects: ["hasAxe": .set(true)]
         )
-        let chop = BasicAction<RichWorldState>(
+        let chop = BasicAction<ReferenceRichWorldState>(
             name: "chopTree",
             cost: 1,
             preconditions: ["hasAxe": .equals(true)],
@@ -51,10 +51,10 @@ final class GOAPPlannerTests: XCTestCase {
         )
         let actions = [buyAxe, chop]
 
-        let start = RichWorldState(["hasAxe": false, "wood": 0])
+        let start = ReferenceRichWorldState(["hasAxe": false, "wood": 0])
         let goal: [String: StateCondition] = ["wood": .greaterThanOrEqual(3)]
 
-        let planner = GOAPPlanner<RichWorldState>()
+        let planner = GOAPPlanner<ReferenceRichWorldState>()
         let plan = planner.plan(from: start, goal: goal, actions: actions)
 
         XCTAssertEqual(plan?.actions.map(\.name), ["buyAxe", "chopTree", "chopTree", "chopTree"])
@@ -209,17 +209,17 @@ final class GOAPPlannerTests: XCTestCase {
     func testHealUntilFull() {
         // Start at health 20, goal health >= 100. Drinking a potion heals 30.
         // Optimal: 3 potions (2 leaves us at 80, need a 3rd).
-        let drinkPotion = BasicAction<RichWorldState>(
+        let drinkPotion = BasicAction<ReferenceRichWorldState>(
             name: "drinkPotion",
             cost: 1,
             preconditions: ["potions": .greaterThan(0)],
             effects: ["health": .add(30), "potions": .subtract(1)]
         )
 
-        let start = RichWorldState(["health": 20, "potions": 5])
+        let start = ReferenceRichWorldState(["health": 20, "potions": 5])
         let goal: [String: StateCondition] = ["health": .greaterThanOrEqual(100)]
 
-        let planner = GOAPPlanner<RichWorldState>()
+        let planner = GOAPPlanner<ReferenceRichWorldState>()
         let plan = planner.plan(from: start, goal: goal, actions: [drinkPotion])
 
         XCTAssertEqual(plan?.count, 3)

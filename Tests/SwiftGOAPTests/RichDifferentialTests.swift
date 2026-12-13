@@ -67,9 +67,9 @@ final class RichDifferentialTests: XCTestCase {
                 values: \.values
             )
             let found = outcome(
-                of: GOAPPlanner<RichWorldState>(maxNodes: 300)
+                of: GOAPPlanner<RichWorldState<MixedFact>>(maxNodes: 300)
                     .search(from: library.start, goal: library.goal, actions: library.actions),
-                values: \.values
+                values: { MixedProblem.named($0.values) }
             )
             XCTAssertEqual(found, expected, "problem \(index)")
 
@@ -109,19 +109,20 @@ final class RichDifferentialTests: XCTestCase {
         for index in 0..<2_000 {
             let problem = MixedProblem.random(&generator)
             let reference = ReferenceRichWorldState(MixedProblem.keyed(problem.start))
-            let library = RichWorldState(MixedProblem.keyed(problem.start))
-            XCTAssertEqual(exact(library.values), exact(reference.values), "start \(index)")
+            let library = RichWorldState(MixedProblem.typed(problem.start))
+            XCTAssertEqual(exact(MixedProblem.named(library.values)), exact(reference.values), "start \(index)")
             unknownNumbers += problem.facts.filter { MixedProblem.kind(of: $0) == .number && problem.start[$0] == nil }.count
 
             // Every list of conditions the problem has, the goal's and each
             // step's, asked of the start and of what each step leaves.
             let questions = [problem.goal] + problem.steps.map(\.needs)
-            func ask(_ library: RichWorldState, _ reference: ReferenceRichWorldState, _ what: String) {
+            func ask(_ library: RichWorldState<MixedFact>, _ reference: ReferenceRichWorldState, _ what: String) {
                 for question in questions {
                     let conditions = MixedProblem.keyed(question)
-                    XCTAssertEqual(library.satisfies(conditions), reference.satisfies(conditions), "satisfies, \(what)")
+                    let compiled = RichConditions(MixedProblem.typed(question))
+                    XCTAssertEqual(library.satisfies(compiled), reference.satisfies(conditions), "satisfies, \(what)")
                     XCTAssertEqual(
-                        library.heuristicDistance(to: conditions), reference.heuristicDistance(to: conditions),
+                        library.heuristicDistance(to: compiled), reference.heuristicDistance(to: conditions),
                         "heuristicDistance, \(what)"
                     )
                     if reference.satisfies(conditions) { satisfied += 1 } else { unsatisfied += 1 }
@@ -131,16 +132,20 @@ final class RichDifferentialTests: XCTestCase {
 
             for step in problem.steps {
                 let effects = MixedProblem.keyed(step.gives)
+                let compiled = RichEffects(MixedProblem.typed(step.gives))
                 let next = reference.applying(effects)
-                let libraryNext = library.applying(effects)
-                XCTAssertEqual(exact(libraryNext.values), exact(next.values), "applying \(index) \(step.name)")
+                let libraryNext = library.applying(compiled)
+                XCTAssertEqual(
+                    exact(MixedProblem.named(libraryNext.values)), exact(next.values), "applying \(index) \(step.name)"
+                )
                 ask(libraryNext, next, "\(index) after \(step.name)")
                 // The state reached pins every fact the effects touched.
                 XCTAssertEqual(
-                    exact(libraryNext.conditions(pinning: effects)), exact(next.conditions(pinning: effects)),
+                    exact(MixedProblem.named(libraryNext.conditions(pinning: compiled).conditions)),
+                    exact(next.conditions(pinning: effects)),
                     "pinning \(index) \(step.name)"
                 )
-                XCTAssertTrue(libraryNext.satisfies(libraryNext.conditions(pinning: effects)))
+                XCTAssertTrue(libraryNext.satisfies(libraryNext.conditions(pinning: compiled)))
                 // A state reached by effects is the state built from its facts.
                 let rebuilt = RichWorldState(libraryNext.values)
                 XCTAssertEqual(libraryNext, rebuilt, "rebuilt \(index) \(step.name)")
@@ -166,18 +171,19 @@ final class RichDifferentialTests: XCTestCase {
             // once, the same step twice, two steps in either order. Some of
             // them are the same state, most are not.
             var reference = [ReferenceRichWorldState(MixedProblem.keyed(problem.start))]
-            var library = [RichWorldState(MixedProblem.keyed(problem.start))]
+            var library = [RichWorldState(MixedProblem.typed(problem.start))]
             let steps = problem.steps.prefix(5).map { MixedProblem.keyed($0.gives) }
-            for effects in steps {
-                reference.append(reference[0].applying(effects))
-                library.append(library[0].applying(effects))
-                reference.append(reference[reference.count - 1].applying(effects))
-                library.append(library[library.count - 1].applying(effects))
+            let compiled = problem.steps.prefix(5).map { RichEffects(MixedProblem.typed($0.gives)) }
+            for step in steps.indices {
+                reference.append(reference[0].applying(steps[step]))
+                library.append(library[0].applying(compiled[step]))
+                reference.append(reference[reference.count - 1].applying(steps[step]))
+                library.append(library[library.count - 1].applying(compiled[step]))
             }
             for first in steps.indices {
                 for second in steps.indices where second != first {
                     reference.append(reference[0].applying(steps[first]).applying(steps[second]))
-                    library.append(library[0].applying(steps[first]).applying(steps[second]))
+                    library.append(library[0].applying(compiled[first]).applying(compiled[second]))
                 }
             }
 
@@ -238,17 +244,24 @@ final class RichDifferentialTests: XCTestCase {
             ]
         }
 
-        func ask(_ library: RichWorldState, _ reference: ReferenceRichWorldState, _ what: String) {
+        // Fact 10 of the schema is a number.
+        let n = MixedFact(rawValue: 10)
+        XCTAssertEqual(n.kind, .number)
+
+        func ask(_ library: RichWorldState<MixedFact>, _ reference: ReferenceRichWorldState, _ what: String) {
             for condition in conditions {
                 XCTAssertEqual(
-                    library.satisfies(["n": condition]), reference.satisfies(["n": condition]),
+                    library.satisfies([n: condition]), reference.satisfies(["n": condition]),
                     "\(what) against \(condition)"
                 )
                 XCTAssertEqual(
-                    library.heuristicDistance(to: ["n": condition]), reference.heuristicDistance(to: ["n": condition]),
+                    library.heuristicDistance(to: [n: condition]), reference.heuristicDistance(to: ["n": condition]),
                     "distance of \(what) to \(condition)"
                 )
             }
+        }
+        func state(_ value: StateValue?) -> RichWorldState<MixedFact> {
+            value.map { [n: $0] } ?? RichWorldState()
         }
 
         var checked = 0
@@ -258,36 +271,40 @@ final class RichDifferentialTests: XCTestCase {
         for value in [nil] + values.map(Optional.some) {
             let facts: [String: StateValue] = value.map { ["n": $0] } ?? [:]
             let reference = ReferenceRichWorldState(facts)
-            let library = RichWorldState(facts)
+            let library = state(value)
             let name = value.map { "\($0)" } ?? "an unknown fact"
             ask(library, reference, name)
 
             for effect in value == nil ? sets : effects {
                 let expected = reference.applying(["n": effect])
-                let found = library.applying(["n": effect])
+                let found = library.applying([n: effect])
                 // Opposite infinities add up to NaN, which equals nothing,
                 // itself included: all that can be asked is that both got one.
                 if case .real(let sum)? = expected.values["n"], sum.isNaN {
-                    guard case .real(let other)? = found.values["n"], other.isNaN else {
+                    guard case .real(let other)? = found[n], other.isNaN else {
                         XCTFail("\(effect) applied to \(name): expected NaN, got \(found.values)")
                         continue
                     }
                     notANumber += 1
                     continue
                 }
-                XCTAssertEqual(exact(found.values), exact(expected.values), "\(effect) applied to \(name)")
+                XCTAssertEqual(
+                    exact(found.values.map { ["n": $0.value] }.first ?? [:]), exact(expected.values),
+                    "\(effect) applied to \(name)"
+                )
                 ask(found, expected, "\(effect) applied to \(name)")
                 XCTAssertEqual(
-                    exact(found.conditions(pinning: ["n": effect])), exact(expected.conditions(pinning: ["n": effect])),
+                    exact(found.conditions(pinning: [n: effect]).conditions.map { ["n": $0.value] }.first ?? [:]),
+                    exact(expected.conditions(pinning: ["n": effect])),
                     "pinning \(effect) on \(name)"
                 )
                 // What comes out is equal, and hashes alike, exactly where
                 // the reference says so — an integer and the same real do not.
                 for other in values {
                     let same = expected == ReferenceRichWorldState(["n": other])
-                    XCTAssertEqual(found == RichWorldState(["n": other]), same, "\(effect) on \(name) against \(other)")
+                    XCTAssertEqual(found == state(other), same, "\(effect) on \(name) against \(other)")
                     if same {
-                        XCTAssertEqual(found.hashValue, RichWorldState(["n": other]).hashValue)
+                        XCTAssertEqual(found.hashValue, state(other).hashValue)
                     }
                 }
                 checked += 1
@@ -307,28 +324,32 @@ final class RichDifferentialTests: XCTestCase {
         XCTAssertEqual("\u{E9}", "e\u{301}", "the two spellings are one string")
         XCTAssertNotEqual(Array("\u{E9}".utf8), Array("e\u{301}".utf8))
 
+        // Fact 17 of the schema is text.
+        let t = MixedFact(rawValue: 17)
+        XCTAssertEqual(t.kind, .text)
+
         var equalPairs = 0
         for word in words {
             let reference = ReferenceRichWorldState(["t": .text(word)])
-            let library = RichWorldState(["t": .text(word)])
+            let library: RichWorldState<MixedFact> = [t: .text(word)]
             for other in words {
                 for condition in [StateCondition.equals(.text(other)), .notEquals(.text(other))] {
                     XCTAssertEqual(
-                        library.satisfies(["t": condition]), reference.satisfies(["t": condition]),
+                        library.satisfies([t: condition]), reference.satisfies(["t": condition]),
                         "'\(word)' against \(condition)"
                     )
                     XCTAssertEqual(
-                        library.heuristicDistance(to: ["t": condition]), reference.heuristicDistance(to: ["t": condition])
+                        library.heuristicDistance(to: [t: condition]), reference.heuristicDistance(to: ["t": condition])
                     )
                 }
 
                 // Set from another word, and from nothing.
                 for start in [library, RichWorldState()] {
-                    let set = start.applying(["t": .set(.text(other))])
+                    let set = start.applying([t: .set(.text(other))])
                     let expected = ReferenceRichWorldState(["t": .text(other)])
-                    XCTAssertEqual(exact(set.values), exact(expected.values))
+                    XCTAssertEqual(exact(["t": set[t]!]), exact(expected.values))
                     XCTAssertEqual(
-                        exact(set.conditions(pinning: ["t": .set(.text(other))])),
+                        exact(["t": set.conditions(pinning: [t: .set(.text(other))]).conditions[t]!]),
                         exact(expected.conditions(pinning: ["t": .set(.text(other))]))
                     )
                     let same = expected == reference
@@ -339,10 +360,6 @@ final class RichDifferentialTests: XCTestCase {
                     }
                 }
             }
-            // A text is not a number or a flag that prints the same.
-            XCTAssertFalse(library.satisfies(["t": .equals(.integer(0))]))
-            XCTAssertFalse(library.satisfies(["t": .equals(.bool(false))]))
-            XCTAssertFalse(library.satisfies(["t": .greaterThanOrEqual(-.infinity)]))
         }
         // Every word with itself, and the two spellings with each other,
         // from either start.

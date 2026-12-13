@@ -167,7 +167,16 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
 func addFollowingBenchmarks(to registry: inout Registry) {
     registry.group("following", "GOAPPlan.resumeIndex and replayed, asked from the middle of a plan")
 
-    func plan(of actions: [Rich], from start: RichWorldState) -> GOAPPlan<Rich> {
+    /// The two numbers these plans count with.
+    enum Counter: Int, RichFact {
+        case step, water
+
+        var kind: FactKind { .number }
+        static let schema = RichSchema<Counter>()
+    }
+    typealias Counting = Rich<Counter>
+
+    func plan(of actions: [Counting], from start: RichWorldState<Counter>) -> GOAPPlan<Counting> {
         var states = [start]
         for action in actions { states.append(states[states.count - 1].applying(action.effects)) }
         return GOAPPlan(actions: actions, states: states)
@@ -176,11 +185,11 @@ func addFollowingBenchmarks(to registry: inout Registry) {
     for length in [10, 50] {
         // Each step needs what the one before it delivers.
         let steps = (0..<length).map {
-            Rich(name: "step\($0)", preconditions: ["step": .equals(.integer($0))], effects: ["step": .set(.integer($0 + 1))])
+            Counting(name: "step\($0)", preconditions: [.step: .equals(.integer($0))], effects: [.step: .set(.integer($0 + 1))])
         }
-        let chain = plan(of: steps, from: RichWorldState(["step": 0]))
-        let goal: [String: StateCondition] = ["step": .equals(.integer(length))]
-        let halfway = RichWorldState(["step": .integer(length / 2)])
+        let chain = plan(of: steps, from: [.step: 0])
+        let goal: RichConditions<Counter> = [.step: .equals(.integer(length))]
+        let halfway: RichWorldState<Counter> = [.step: .integer(length / 2)]
 
         registry.add("following", "resumeIndex, dependent steps", variant: "\(length) steps", unit: "call", check: {
             chain.resumeIndex(from: halfway, goal: goal) == length / 2 ? nil : "wrong index"
@@ -194,10 +203,10 @@ func addFollowingBenchmarks(to registry: inout Registry) {
     for length in [10, 50] {
         // One action repeated: every remainder can run, so every one is
         // replayed to its end. The case the documentation calls quadratic.
-        let drink = Rich(name: "drink", preconditions: [:], effects: ["water": .add(1)])
-        let drinks = plan(of: Array(repeating: drink, count: length), from: RichWorldState(["water": 0]))
-        let goal: [String: StateCondition] = ["water": .greaterThanOrEqual(Double(length))]
-        let halfway = RichWorldState(["water": .integer(length / 2)])
+        let drink = Counting(name: "drink", preconditions: [:], effects: [.water: .add(1)])
+        let drinks = plan(of: Array(repeating: drink, count: length), from: [.water: 0])
+        let goal: RichConditions<Counter> = [.water: .atLeast(Double(length))]
+        let halfway: RichWorldState<Counter> = [.water: .integer(length / 2)]
 
         registry.add("following", "resumeIndex, one action repeated", variant: "\(length) steps", unit: "call", check: {
             drinks.resumeIndex(from: halfway, goal: goal) == length / 2 ? nil : "wrong index"
@@ -276,17 +285,17 @@ func addAgentBenchmarks(to registry: inout Registry) {
     // The same patrol over a RichWorldState: what the agent's own
     // bookkeeping — comparing what it is shown with what it saw last,
     // checking the plan still fits — costs on the dearer kind of state.
-    let richChain = Domains.chain(10).rich
-    let richPatrol = GOAPGoal<RichWorldState>(name: "patrol", conditions: richChain.goal, priority: 1)
+    let richChain = Domains.chain(10).rich(Flags11.self)
+    let richPatrol = GOAPGoal<RichWorldState<Flags11>>(name: "patrol", conditions: richChain.goal, priority: 1)
     final class RichHolder {
-        var agent: GOAPAgent<Rich>
-        init(_ agent: GOAPAgent<Rich>) { self.agent = agent }
+        var agent: GOAPAgent<Rich<Flags11>>
+        init(_ agent: GOAPAgent<Rich<Flags11>>) { self.agent = agent }
     }
     let richSteady = RichHolder(GOAPAgent(goals: [richPatrol], actions: richChain.actions))
     richSteady.agent.update(observing: richChain.start)
     // Equal to what the agent saw, but not the same storage: the comparison
     // has to look at the contents, as it would with a fresh observation.
-    let richStill = Domains.chain(10).rich.start
+    let richStill = Domains.chain(10).rich(Flags11.self).start
     registry.add("agent", "update, world unchanged", variant: "plan running, Rich state", unit: "update", check: {
         richSteady.agent.status == .running ? nil : "the agent is \(richSteady.agent.status), not running"
     }) { n in

@@ -66,19 +66,25 @@ final class PerformanceTests: XCTestCase {
         }
     }
 
-    /// Numeric resource gathering — RichWorldState's hash/equality runs over
-    /// dictionary contents, so this is the slower path.
+    /// Numeric resource gathering: every step changes two numbers, so every
+    /// successor takes storage of its own.
     func testRichWorldStateNumericPlan() {
-        let drink = BasicAction<RichWorldState>(
+        enum Vial: Int, RichFact {
+            case health, potions
+
+            var kind: FactKind { .number }
+            static let schema = RichSchema<Vial>()
+        }
+        let drink = BasicAction<RichWorldState<Vial>>(
             name: "drink",
             cost: 1,
-            preconditions: ["potions": .greaterThan(0)],
-            effects: ["health": .add(20), "potions": .subtract(1)]
+            preconditions: [.potions: .greaterThan(0)],
+            effects: [.health: .add(20), .potions: .subtract(1)]
         )
 
-        let start = RichWorldState(["health": 10, "potions": 10])
-        let goal: [String: StateCondition] = ["health": .greaterThanOrEqual(100)]
-        let planner = GOAPPlanner<RichWorldState>()
+        let start: RichWorldState<Vial> = [.health: 10, .potions: 10]
+        let goal: RichConditions<Vial> = [.health: .atLeast(100)]
+        let planner = GOAPPlanner<RichWorldState<Vial>>()
 
         measure {
             for _ in 0..<100 {

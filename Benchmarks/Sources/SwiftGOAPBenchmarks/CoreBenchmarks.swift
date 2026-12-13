@@ -94,17 +94,17 @@ func addPrimitiveBenchmarks(to registry: inout Registry) {
     let flatEffects = effectFacts.map { BooleanWorldState.facts($0) }
     let flatGoals = goalFacts.map { BooleanWorldState.facts($0) }
 
-    // Rich: the same facts, under names.
-    func dictionary<Value>(_ list: [(Int, Bool)], _ make: (Bool) -> Value) -> [String: Value] {
-        Dictionary(uniqueKeysWithValues: list.map { ("f\($0.0)", make($0.1)) })
+    // Rich: the same facts, as a type of sixteen.
+    func dictionary<Value>(_ list: [(Int, Bool)], _ make: (Bool) -> Value) -> [Flags16: Value] {
+        Dictionary(uniqueKeysWithValues: list.map { (Flags16(rawValue: $0.0), make($0.1)) })
     }
     let richStates = stateFacts.map { RichWorldState(dictionary($0) { StateValue.bool($0) }) }
     // Built separately, so that comparing a state with its copy compares
     // contents and cannot stop at "same storage".
     let richCopies = stateFacts.map { RichWorldState(dictionary($0) { StateValue.bool($0) }) }
-    let richConditions = conditionFacts.map { dictionary($0) { StateCondition.equals(.bool($0)) } }
-    let richEffects = effectFacts.map { dictionary($0) { StateEffect.set(.bool($0)) } }
-    let richGoals = goalFacts.map { dictionary($0) { StateCondition.equals(.bool($0)) } }
+    let richConditions = conditionFacts.map { RichConditions(dictionary($0) { StateCondition.equals(.bool($0)) }) }
+    let richEffects = effectFacts.map { RichEffects(dictionary($0) { StateEffect.set(.bool($0)) }) }
+    let richGoals = goalFacts.map { RichConditions(dictionary($0) { StateCondition.equals(.bool($0)) }) }
 
     let mask = size - 1
 
@@ -153,7 +153,7 @@ func addPrimitiveBenchmarks(to registry: inout Registry) {
     }
     registry.add("state", "applying (2 effects)", variant: "Rich") { n in
         var sum = 0
-        for i in 0..<n { sum &+= applying(richEffects[i & mask], to: richStates[i & mask]).values.count }
+        for i in 0..<n { sum &+= applying(richEffects[i & mask], to: richStates[i & mask]) == richStates[0] ? 1 : 0 }
         return sum
     }
 
@@ -221,16 +221,17 @@ private func expansions<Action: GOAPAction>(_ problem: Problem<Action>, _ planne
 /// plan of the length the benchmark's name promises and get there by
 /// expanding the same number of nodes — the same search, on two kinds of
 /// state.
-private func addPair(
+private func addPair<Facts: Flags>(
     _ name: String,
     _ problem: FactProblem,
+    as facts: Facts.Type,
     expecting length: Int,
     to registry: inout Registry
 ) {
     let flat = problem.flat
-    let rich = problem.rich
+    let rich = problem.rich(facts)
     let flatPlanner = GOAPPlanner<BooleanWorldState>()
-    let richPlanner = GOAPPlanner<RichWorldState>()
+    let richPlanner = GOAPPlanner<RichWorldState<Facts>>()
 
     registry.add("planning", name, variant: "Boolean", unit: "plan", expansions: { expansions(flat, flatPlanner) }, check: {
         let found = planLength(flat, flatPlanner)
@@ -255,23 +256,23 @@ private func addPair(
 func addPlanningBenchmarks(to registry: inout Registry) {
     registry.group("planning", "one call to plan(from:goal:actions:), start to finished plan")
 
-    addPair("combat (3 steps of 5 actions)", Domains.combat, expecting: 3, to: &registry)
-    addPair("chain (5 steps)", Domains.chain(5), expecting: 5, to: &registry)
-    addPair("chain (10 steps)", Domains.chain(10), expecting: 10, to: &registry)
-    addPair("chain (20 steps)", Domains.chain(20), expecting: 20, to: &registry)
+    addPair("combat (3 steps of 5 actions)", Domains.combat, as: Flags5.self, expecting: 3, to: &registry)
+    addPair("chain (5 steps)", Domains.chain(5), as: Flags6.self, expecting: 5, to: &registry)
+    addPair("chain (10 steps)", Domains.chain(10), as: Flags11.self, expecting: 10, to: &registry)
+    addPair("chain (20 steps)", Domains.chain(20), as: Flags21.self, expecting: 20, to: &registry)
     // More actions to weigh at each state, in a state of the same size …
-    addPair("fan (1 step of 10 actions)", Domains.fan(10), expecting: 1, to: &registry)
-    addPair("fan (1 step of 30 actions)", Domains.fan(30), expecting: 1, to: &registry)
-    addPair("fan (1 step of 100 actions)", Domains.fan(100), expecting: 1, to: &registry)
+    addPair("fan (1 step of 10 actions)", Domains.fan(10), as: Flags16.self, expecting: 1, to: &registry)
+    addPair("fan (1 step of 30 actions)", Domains.fan(30), as: Flags16.self, expecting: 1, to: &registry)
+    addPair("fan (1 step of 100 actions)", Domains.fan(100), as: Flags16.self, expecting: 1, to: &registry)
     // … and the same actions in a state four times the size.
-    addPair("fan (30 actions, state of 64 facts)", Domains.fan(30, facts: 64), expecting: 1, to: &registry)
+    addPair("fan (30 actions, state of 64 facts)", Domains.fan(30, facts: 64), as: Flags64.self, expecting: 1, to: &registry)
     // … and in states too large for `BooleanWorldState` at all. These have
     // no Boolean flavour to be read against; read them against the two rows
     // above, which are the same search over fewer facts.
-    for facts in [100, 200] {
-        let wide = Domains.fan(30, facts: facts).rich
-        let widePlanner = GOAPPlanner<RichWorldState>()
-        registry.add("planning", "fan (30 actions, state of \(facts) facts)", variant: "Rich", unit: "plan",
+    func addWide<Facts: Flags>(_ facts: Facts.Type, to registry: inout Registry) {
+        let wide = Domains.fan(30, facts: Facts.count).rich(facts)
+        let widePlanner = GOAPPlanner<RichWorldState<Facts>>()
+        registry.add("planning", "fan (30 actions, state of \(Facts.count) facts)", variant: "Rich", unit: "plan",
                      expansions: { expansions(wide, widePlanner) }, check: {
             let found = planLength(wide, widePlanner)
             if found != 1 { return "expected a plan of 1, got \(found)" }
@@ -285,13 +286,15 @@ func addPlanningBenchmarks(to registry: inout Registry) {
             return sum
         }
     }
+    addWide(Flags100.self, to: &registry)
+    addWide(Flags200.self, to: &registry)
     // No plan: every one of the 1024 reachable states is expanded.
-    addPair("no plan (1024 states searched)", Domains.exhaustive, expecting: -1, to: &registry)
+    addPair("no plan (1024 states searched)", Domains.exhaustive, as: Flags11.self, expecting: -1, to: &registry)
     // A plan of some length through a wide world: see `Domains.outpost`.
-    addPair("outpost (40 facts, 72 actions)", Domains.outpost, expecting: Domains.outpostPlanLength, to: &registry)
+    addPair("outpost (40 facts, 72 actions)", Domains.outpost, as: Flags40.self, expecting: Domains.outpostPlanLength, to: &registry)
 
     let crafting = Domains.crafting
-    let richPlanner = GOAPPlanner<RichWorldState>()
+    let richPlanner = GOAPPlanner<RichWorldState<Craft>>()
     registry.add("planning", "crafting, numeric (Rich only)", unit: "plan",
                  expansions: { expansions(crafting, richPlanner) }, check: {
         guard let plan = richPlanner.plan(from: crafting.start, goal: crafting.goal, actions: crafting.actions) else {
@@ -305,7 +308,7 @@ func addPlanningBenchmarks(to registry: inout Registry) {
     }
 
     // Booleans and numbers together, and a cost read from the state.
-    let tradePlanner = GOAPPlanner<RichWorldState>()
+    let tradePlanner = GOAPPlanner<RichWorldState<Trade.Fact>>()
     func tradeReport() -> GOAPSearchReport<Trade.Step> {
         tradePlanner.search(from: Trade.start, goal: Trade.goal, actions: Trade.actions)
     }
@@ -336,9 +339,9 @@ func addPlanningBenchmarks(to registry: inout Registry) {
     )
     let setName = "\(problems.count) problems"
     let flatProblems = problems.map(\.flat)
-    let richProblems = problems.map(\.rich)
+    let richProblems = problems.map { $0.rich(Flags14.self) }
     let flatPlanner = GOAPPlanner<BooleanWorldState>(maxNodes: 20_000)
-    let richSetPlanner = GOAPPlanner<RichWorldState>(maxNodes: 20_000)
+    let richSetPlanner = GOAPPlanner<RichWorldState<Flags14>>(maxNodes: 20_000)
 
     struct Outcome: Equatable {
         var plans = 0
@@ -529,17 +532,17 @@ func addSelectionBenchmarks(to registry: inout Registry) {
     // The same on a `RichWorldState`: every expanded state has its actions
     // made for it, conditions and effects included, so what building those
     // costs is in the figure.
-    let richChain = Domains.chain(10).rich
-    let richPlanner = GOAPPlanner<RichWorldState>()
-    let keys = (0...10).map { "f\($0)" }
+    let richChain = Domains.chain(10).rich(Flags11.self)
+    let richPlanner = GOAPPlanner<RichWorldState<Flags11>>()
+    let keys = (0...10).map { Flags11(rawValue: $0) }
     let names = (0..<10).map { "step\($0)" }
-    func stepsBuilt(for state: RichWorldState) -> [Rich] {
-        var built: [Rich] = []
-        for step in 0..<10 where state.values[keys[step]] == .bool(true) && state.values[keys[step + 1]] == .bool(false) {
+    func stepsBuilt(for state: RichWorldState<Flags11>) -> [Rich<Flags11>] {
+        var built: [Rich<Flags11>] = []
+        for step in 0..<10 where state.bool(keys[step]) == true && state.bool(keys[step + 1]) == false {
             built.append(Rich(
                 name: names[step],
-                preconditions: [keys[step]: .equals(true), keys[step + 1]: .equals(false)],
-                effects: [keys[step + 1]: .set(true)]
+                preconditions: [keys[step]: true, keys[step + 1]: false],
+                effects: [keys[step + 1]: true]
             ))
         }
         return built
