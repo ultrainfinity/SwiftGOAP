@@ -347,7 +347,7 @@ let cached = GOAPPlanner<BooleanWorldState>().planHierarchically(
 // cache.statistics.hits, .misses, .hitRate
 ```
 
-The plan is the one you would get without the cache. A sub-planner is looked up by its name and by the part of the state its sub-hierarchy reads or writes, so agents that differ only in facts it ignores share an entry. The cache is a value: keep one per thread, actor or group of agents, and call `invalidate()` when a sub-planner's children, costs or goal change. It pays where sub-plans take real searching and the same few situations keep coming back; keyed by the whole state, or with every agent in a state of its own, it only adds work.
+The plan is the one you would get without the cache. A sub-planner is looked up by its name and by the part of the state its sub-hierarchy reads or writes, so agents that differ only in facts it ignores share an entry; cached steps are checked against the actual state before they are used, and `statistics.rejections` tells you if the mask is too narrow. The cache is a value: keep one per thread, actor or group of agents, and call `invalidate()` when a sub-planner's children, costs or goal change. It pays where sub-plans take real searching and the same few situations keep coming back; keyed by the whole state, or with every agent in a state of its own, it only adds work.
 
 ## Performance notes
 

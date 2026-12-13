@@ -326,6 +326,246 @@ final class SubPlanCacheTests: XCTestCase {
         XCTAssertEqual(off.count, 0)
     }
 
+    // MARK: - A projection that drops too much
+
+    func testSubGoalChosenByAFactOutsideTheMaskIsNotAnsweredWithTheWrongPlan() {
+        // Fact 3 decides what "pick" has to reach, and no child reads or
+        // writes it, so the mask worked out from the children leaves it out.
+        // The cached steps reach the other sub-goal; they are caught on
+        // replay and the sub-planner is searched for again.
+        let set0 = Self.act("set0", pre: [], eff: [(0, true), (2, true)])
+        let set1 = Self.act("set1", pre: [], eff: [(1, true), (2, true)])
+        let pick = GOAPSubPlanner<Prim>(
+            name: "pick", preconditions: .facts([]), effects: .facts([(2, true)]),
+            children: [.primitive(set0), .primitive(set1)],
+            subGoal: { $0.get(3) == true ? .facts([(0, true)]) : .facts([(1, true)]) })
+        let samples = (0..<16).map { BooleanWorldState(bits: UInt64($0), mask: 0xF) }
+        let mask = Cache.relevantMask(of: pick, sampleStates: samples)
+        XCTAssertEqual(mask, 0b0111, "fact 3 is read by the closure only")
+
+        let top: [GOAPTask<Prim>] = [.subPlanner(pick)]
+        let reach = BooleanWorldState.facts([(2, true)])
+        let withFact = BooleanWorldState(bits: 0b1000, mask: 0xF)
+        let without = BooleanWorldState(bits: 0b0000, mask: 0xF)
+
+        var cache = Cache(relevantMasks: ["pick": mask])
+        for start in [withFact, without, withFact, without] {
+            XCTAssertEqual(
+                describe(planner.planHierarchically(from: start, goal: reach, tasks: top, cache: &cache)),
+                describe(planner.planHierarchically(from: start, goal: reach, tasks: top)),
+                "start \(start.bits)"
+            )
+        }
+        XCTAssertEqual(cache.statistics.rejections, 3)
+        XCTAssertEqual(cache.statistics.hits, 0)
+
+        // With the fact added by hand the two states have entries of their own.
+        var widened = Cache(relevantMasks: ["pick": Cache.relevantMask(of: pick, sampleStates: samples, extra: 0b1000)])
+        for start in [withFact, without, withFact, without] {
+            XCTAssertEqual(
+                describe(planner.planHierarchically(from: start, goal: reach, tasks: top, cache: &widened)),
+                describe(planner.planHierarchically(from: start, goal: reach, tasks: top))
+            )
+        }
+        XCTAssertEqual(widened.statistics.rejections, 0)
+        XCTAssertEqual(widened.statistics.hits, 2)
+    }
+
+    func testCachedStepsWhosePreconditionsFailAreSearchedForAgain() {
+        // A mask of nothing puts every state on one key. The steps cached
+        // for one state cannot be carried out in the other.
+        let direct = Self.act("direct", pre: [(1, false)], eff: [(0, true)])
+        let viaB = Self.act("viaB", pre: [(1, true)], eff: [(0, true)])
+        let sp = GOAPSubPlanner<Prim>(
+            name: "sp", preconditions: .facts([]), effects: .facts([(0, true)]),
+            children: [.primitive(direct), .primitive(viaB)])
+        let top: [GOAPTask<Prim>] = [.subPlanner(sp)]
+        let reach = BooleanWorldState.facts([(0, true)])
+        let a = BooleanWorldState(bits: 0b00, mask: 0b11)
+        let b = BooleanWorldState(bits: 0b10, mask: 0b11)
+
+        var cache = Cache(relevantMasks: ["sp": 0])
+        XCTAssertEqual(describe(planner.planHierarchically(from: a, goal: reach, tasks: top, cache: &cache)),
+                       describe(planner.planHierarchically(from: a, goal: reach, tasks: top)))
+        let second = planner.planHierarchically(from: b, goal: reach, tasks: top, cache: &cache)
+        XCTAssertEqual(describe(second), describe(planner.planHierarchically(from: b, goal: reach, tasks: top)))
+        XCTAssertEqual(try? second.get().flattened.actions.map(\.name), ["viaB"])
+        XCTAssertEqual(cache.statistics.rejections, 1)
+    }
+
+    func testMaskWorkedOutFromNoSamplesKeepsEveryFact() {
+        XCTAssertEqual(Cache.relevantMask(of: engage, sampleStates: []), .max)
+        XCTAssertEqual(Cache.relevantMask(of: engage, sampleStates: [], extra: 0b1), .max)
+    }
+
+    // MARK: - What the key is made of
+
+    func testRecoveryIsPartOfTheKey() {
+        // "errand" plans through "shortcut", which cannot be expanded.
+        // Without recovery that fails the errand; with it the errand goes
+        // the long way. One cache must keep the two answers apart.
+        let dead = Self.act("dead", pre: [(9, true)], eff: [(1, true)])
+        let shortcut = GOAPSubPlanner<Prim>(
+            name: "shortcut", cost: 1, preconditions: .facts([]), effects: .facts([(1, true)]),
+            children: [.primitive(dead)])
+        let longWay = Self.act("longWay", cost: 5, pre: [(1, false)], eff: [(1, true)])
+        let errand = GOAPSubPlanner<Prim>(
+            name: "errand", preconditions: .facts([]), effects: .facts([(1, true)]),
+            children: [.subPlanner(shortcut), .primitive(longWay)])
+        let top: [GOAPTask<Prim>] = [.subPlanner(errand)]
+        let start = BooleanWorldState(bits: 0, mask: 0xFFFF)
+        let reach = BooleanWorldState.facts([(1, true)])
+        let orders: [[GOAPHierarchyRecovery]] = [
+            [.none, .replan(maxAttempts: 1), .none], [.replan(maxAttempts: 1), .none, .replan(maxAttempts: 1)],
+        ]
+
+        let failing = planner.planHierarchically(from: start, goal: reach, tasks: top)
+        let recovered = planner.planHierarchically(from: start, goal: reach, tasks: top, recovery: .replan(maxAttempts: 1))
+        XCTAssertEqual(failing.failureValue, .refinementFailed(subPlanner: "shortcut", depth: 2))
+        XCTAssertEqual(try? recovered.get().flattened.actions.map(\.name), ["longWay"])
+
+        for order in orders {
+            var cache = Cache()
+            for recovery in order {
+                let cached = planner.planHierarchically(from: start, goal: reach, tasks: top, recovery: recovery, cache: &cache)
+                XCTAssertEqual(describe(cached), describe(recovery == .none ? failing : recovered), "\(order) at \(recovery)")
+            }
+        }
+    }
+
+    func testNodeLimitIsPartOfTheKey() {
+        // A sub-plan of four steps is out of reach for a planner allowed two
+        // expansions and well within the default.
+        let steps = (0..<4).map { Self.act("step\($0)", pre: [($0, true)], eff: [($0 + 1, true)]) }
+        let walk = GOAPSubPlanner<Prim>(
+            name: "walk", preconditions: .facts([]), effects: .facts([(4, true)]),
+            children: steps.map { .primitive($0) })
+        let top: [GOAPTask<Prim>] = [.subPlanner(walk)]
+        let start = BooleanWorldState(bits: 0b1, mask: 0xFFFF)
+        let reach = BooleanWorldState.facts([(4, true)])
+        let small = GOAPPlanner<BooleanWorldState>(maxNodes: 2)
+
+        var cache = Cache()
+        let limited = small.planHierarchically(from: start, goal: reach, tasks: top, cache: &cache)
+        XCTAssertEqual(limited.failureValue, .nodeLimitReached(subPlanner: "walk", depth: 1))
+        let full = planner.planHierarchically(from: start, goal: reach, tasks: top, cache: &cache)
+        XCTAssertEqual(try? full.get().flattened.count, 4)
+        // And back: each planner finds its own answer again, from the cache.
+        XCTAssertEqual(small.planHierarchically(from: start, goal: reach, tasks: top, cache: &cache).failureValue,
+                       limited.failureValue)
+        XCTAssertEqual(describe(planner.planHierarchically(from: start, goal: reach, tasks: top, cache: &cache)), describe(full))
+        XCTAssertEqual(cache.statistics.hits, 2)
+        XCTAssertEqual(cache.count, 2)
+    }
+
+    func testDepthBudgetIsPartOfTheKey() {
+        let start = BooleanWorldState(bits: 0, mask: 0xFFFF)
+        var cache = Cache()
+        let deep = planner.planHierarchically(from: start, goal: goal, tasks: tasks, maxDepth: 16, cache: &cache)
+        let entries = cache.count
+
+        // "engage" needs two levels; with one it cannot expand "arm".
+        let shallow = planner.planHierarchically(from: start, goal: goal, tasks: tasks, maxDepth: 1, cache: &cache)
+        XCTAssertEqual(describe(shallow), describe(planner.planHierarchically(from: start, goal: goal, tasks: tasks, maxDepth: 1)))
+        XCTAssertNotEqual(describe(shallow), describe(deep))
+        XCTAssertGreaterThan(cache.count, entries)
+    }
+
+    // MARK: - Tasks generated per state
+
+    func testTasksGeneratedPerStateGoThroughTheCacheToo() {
+        let tasks = self.tasks
+        var cache = Cache(relevantMasks: masks())
+        var rng = PropertyBasedTests.SplitMix64(state: 0x7A5C5)
+        for _ in 0..<200 {
+            let start = randomState(&rng)
+            XCTAssertEqual(
+                describe(planner.planHierarchically(from: start, goal: goal, tasksFor: { _ in tasks }, cache: &cache)),
+                describe(planner.planHierarchically(from: start, goal: goal, tasksFor: { _ in tasks })),
+                "start \(start.bits)"
+            )
+        }
+        XCTAssertGreaterThan(cache.statistics.hits, 0)
+        XCTAssertEqual(cache.statistics.rejections, 0)
+    }
+
+    // MARK: - Effects that are relative
+
+    func testRelativeEffectsAreReplayedOnTheActualNumbers() throws {
+        typealias Step = BasicAction<RichWorldState>
+        // "earn" asks for one coin more than there is; how many there are
+        // does not change how to get one.
+        let work = Step(name: "work", preconditions: ["tired": .equals(false)], effects: ["gold": .add(1), "tired": .set(true)])
+        let rest = Step(name: "rest", preconditions: ["tired": .equals(true)], effects: ["tired": .set(false)])
+        let earn = GOAPSubPlanner<Step>(
+            name: "earn", preconditions: [:], effects: ["gold": .add(1)],
+            children: [.primitive(work), .primitive(rest)])
+        let top: [GOAPTask<Step>] = [.subPlanner(earn)]
+        let richPlanner = GOAPPlanner<RichWorldState>()
+
+        // Keyed by tiredness alone: the amount of gold is left out.
+        var cache = GOAPSubPlanCache<Step>(projection: { _, state in
+            RichWorldState(["tired": state.values["tired"] ?? .bool(false)])
+        })
+        var reused = 0
+        for (gold, tired) in [(3, false), (10, false), (10, true), (-4, true), (7, false)] {
+            let start = RichWorldState(["gold": .integer(gold), "tired": .bool(tired), "name": .text("npc\(gold)")])
+            let wanted: RichWorldState.Conditions = ["gold": .greaterThanOrEqual(Double(gold + 1))]
+            let cached = try richPlanner.planHierarchically(from: start, goal: wanted, tasks: top, cache: &cache).get()
+            let plain = try richPlanner.planHierarchically(from: start, goal: wanted, tasks: top).get()
+            XCTAssertEqual(cached.flattened.actions.map(\.name), plain.flattened.actions.map(\.name), "gold \(gold)")
+            XCTAssertEqual(cached.flattened.states, plain.flattened.states, "gold \(gold)")
+            XCTAssertEqual(cached.states.last?.values["gold"], .integer(gold + 1))
+            XCTAssertEqual(cached.states.last?.values["name"], .text("npc\(gold)"))
+            reused = cache.statistics.hits
+        }
+        XCTAssertEqual(reused, 3, "two keys for five states")
+        XCTAssertEqual(cache.statistics.rejections, 0)
+    }
+
+    // MARK: - Eviction
+
+    func testLeastRecentlyUsedEntryGoesFirst() {
+        // Four entries, one per value of fact 0...1 that "arm" depends on
+        // would be too few; use four states of a one-step sub-planner.
+        let flip = Self.act("flip", pre: [(0, false)], eff: [(0, true)])
+        let turnOn = GOAPSubPlanner<Prim>(
+            name: "turnOn", preconditions: .facts([]), effects: .facts([(0, true)]), children: [.primitive(flip)])
+        let top: [GOAPTask<Prim>] = [.subPlanner(turnOn)]
+        let reach = BooleanWorldState.facts([(0, true)])
+        func state(_ n: UInt64) -> BooleanWorldState { BooleanWorldState(bits: n << 4, mask: 0xFFFF) }
+        func plan(_ n: UInt64, _ cache: inout Cache) {
+            _ = planner.planHierarchically(from: state(n), goal: reach, tasks: top, cache: &cache)
+        }
+
+        var cache = Cache(capacity: 4)
+        for n in 1...4 { plan(UInt64(n), &cache) }
+        plan(1, &cache)                                   // 1 is now the most recently used
+        XCTAssertEqual(cache.statistics.hits, 1)
+        plan(5, &cache)                                   // full: the oldest, 2, goes
+        XCTAssertEqual(cache.count, 4)
+        XCTAssertEqual(cache.statistics.evictions, 1)
+
+        let hits = cache.statistics.hits
+        plan(1, &cache); plan(3, &cache); plan(4, &cache); plan(5, &cache)
+        XCTAssertEqual(cache.statistics.hits, hits + 4, "1, 3, 4 and 5 are still there")
+        let misses = cache.statistics.misses
+        plan(2, &cache)
+        XCTAssertEqual(cache.statistics.misses, misses + 1, "2 was the one evicted")
+    }
+
+    func testCapacityOfOneKeepsTheLatestEntry() {
+        var cache = Cache(capacity: 1)
+        var rng = PropertyBasedTests.SplitMix64(state: 0x0E)
+        for _ in 0..<50 {
+            let start = randomState(&rng)
+            XCTAssertEqual(
+                describe(planner.planHierarchically(from: start, goal: goal, tasks: tasks, cache: &cache)),
+                describe(planner.planHierarchically(from: start, goal: goal, tasks: tasks)))
+            XCTAssertLessThanOrEqual(cache.count, 1)
+        }
+    }
+
     // MARK: - Cost found by expansion
 
     func testExpandedCostPlansTheSameWithACache() {

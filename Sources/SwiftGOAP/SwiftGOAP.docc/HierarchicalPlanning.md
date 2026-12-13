@@ -164,15 +164,15 @@ When the search reaches a sub-planner it first asks the cache for a sub-plan fou
 What counts as equivalent is the cache's projection:
 
 - By default it is the whole state. That is always right, and rarely useful: any fact that differs makes a new entry, and the bookkeeping costs more than it saves.
-- For a ``BooleanWorldState``, `init(capacity:relevantMasks:)` keys each named sub-planner by the facts in its mask only. `relevantMask(of:sampleStates:extra:)` works the mask out: the preconditions and effects of the children and the facts of the sub-goal, through every nested sub-planner. Facts read only by a `cost(in:)` or by a `childrenFor` closure do not show there; add them with `extra:`.
+- For a ``BooleanWorldState``, `init(capacity:relevantMasks:)` keys each named sub-planner by the facts in its mask only. `relevantMask(of:sampleStates:extra:)` works the mask out: the preconditions and effects of the children and the facts the sub-goal names, through every nested sub-planner. It asks for children and sub-goals in the sample states you give it, so those have to cover every state in which a `childrenFor` or `subGoal:` closure answers differently; for fixed children and the default sub-goal one state is enough. Facts that a `cost(in:)`, `childrenFor` or `subGoal:` closure only *reads* do not show there; add them with `extra:`.
 - For any other state, pass a projection of your own to `init(capacity:projection:)`.
 
-A projection that drops a fact the sub-hierarchy depends on gives plans that differ from the uncached ones, and nothing reports it. There is no safe way to round numeric facts into a key: two agents with 40 and 45 credits can need different plans.
+A projection that drops a fact the sub-hierarchy depends on is caught only in part. Before a cached sub-plan is used for a state other than the one it was found in, its steps are walked on that state; if a precondition fails or the sub-goal is not reached, the entry is set aside and the sub-planner is searched for again. `statistics.rejections` counts those and should stay at 0 — watch it while you settle on a projection. A cached sub-plan that still works but is not the one a search would pick, and a cached failure, go unnoticed. There is no safe way to round numeric facts into a key: two agents with 40 and 45 credits can need different plans.
 
 Some rules for living with it:
 
 - **It is a value.** It is passed `inout`, takes no lock and needs nothing from the platform. Keep one wherever planning happens — per thread, per actor, per group of agents planned together. Caches kept apart do not share what they learn.
-- **Names are the key.** Sub-planners sharing a cache need distinct names.
+- **Names are the key.** A name has to stand for one expansion — the same children, sub-goal and costs all the way down — so sub-planners sharing a cache need distinct names, those built per state by a `childrenFor` closure included.
 - **It does not notice change.** Call `invalidate()` when a sub-planner's children, costs or goal logic change.
 - **It is bounded.** At `capacity` entries (4096 by default) the least recently used quarter is dropped.
 - **`withExpandedCost` searches outside it.** The searches behind an expanded cost are not cached; the expansion that follows is.

@@ -28,12 +28,23 @@
 /// entries. It is only correct when it keeps every fact that the
 /// sub-planner's children (their preconditions, effects and `cost(in:)`), its
 /// `subGoal(from:)` and its `childrenFor` closure depend on, all the way down
-/// the hierarchy. A projection that drops one of those gives plans that
-/// differ from the uncached ones, without any error.
+/// the hierarchy.
 ///
-/// Entries are keyed by sub-planner *name*: give every sub-planner a name that
-/// is unique among those sharing a cache. Call `invalidate()` whenever a
-/// sub-planner's children, costs or goal logic change.
+/// A projection that drops one of those is caught only in part. Before a
+/// cached sub-plan is handed out for a state other than the one it was found
+/// in, its steps are walked on that state: if a precondition fails on the way
+/// or the sub-goal is not reached, the entry is set aside and the sub-planner
+/// is searched for afresh (`Statistics.rejections` counts these, and should
+/// stay at 0). A cached sub-plan that still works but is not the one a search
+/// would choose — a dearer route, where the cost depends on a dropped fact —
+/// goes unnoticed, and so does a cached failure.
+///
+/// Entries are keyed by sub-planner *name*, so a name has to stand for one
+/// expansion: the same children, sub-goal and costs all the way down. Give
+/// every sub-planner a name that is unique among those sharing a cache — a
+/// sub-planner built per state by a `childrenFor` closure included — and call
+/// `invalidate()` whenever a sub-planner's children, costs or goal logic
+/// change.
 ///
 /// The cache is a value, like everything else in the package: it is passed
 /// `inout`, takes no lock and needs nothing from the platform. Keep one
@@ -59,6 +70,10 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         public internal(set) var negativeHits = 0
         /// Lookups that had to run a search.
         public internal(set) var misses = 0
+        /// Of `misses`, those where an entry was found but its steps did not
+        /// fit the actual state. Anything above 0 means the projection drops
+        /// a fact some sub-planner depends on.
+        public internal(set) var rejections = 0
         /// Entries dropped to stay within `capacity`.
         public internal(set) var evictions = 0
         /// Times `invalidate()` was called.
@@ -148,23 +163,39 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         )
     }
 
-    /// The cached expansion for `key`, replayed from `start` at `depth`.
-    mutating func lookup(_ key: Key, depth: Int, from start: State) -> Expansion? {
+    /// The cached expansion for `key`, replayed from `start` at `depth`
+    /// towards `goal`, the sub-goal the sub-planner has there. `nil` when
+    /// there is no entry, or when the cached steps do not fit `start`.
+    mutating func lookup(
+        _ key: Key,
+        depth: Int,
+        from start: State,
+        reaching goal: State.Conditions
+    ) -> Expansion? {
         guard let index = entries.index(forKey: key) else {
             statistics.misses += 1
             return nil
         }
-        clock &+= 1
-        entries.values[index].lastUse = clock
         let found = entries.values[index]
-        statistics.hits += 1
+        let answer: Expansion
         switch found.result {
         case .success(let plan):
-            return .success(Self.replay(plan, from: start))
+            guard let replayed = Self.replay(plan, from: start, reaching: goal) else {
+                // The projection let through a state the plan was not made
+                // for. Search instead; the result takes the entry's place.
+                statistics.misses += 1
+                statistics.rejections += 1
+                return nil
+            }
+            answer = .success(replayed)
         case .failure(let error):
             statistics.negativeHits += 1
-            return .failure(Self.shift(error, by: depth - found.depth))
+            answer = .failure(Self.shift(error, by: depth - found.depth))
         }
+        clock &+= 1
+        entries.values[index].lastUse = clock
+        statistics.hits += 1
+        return answer
     }
 
     mutating func store(_ key: Key, _ result: Expansion, depth: Int) {
@@ -184,10 +215,16 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
     }
 
     /// `plan` walked again from `start`: same steps, trajectory recomputed.
+    /// `nil` when the steps do not fit — a precondition does not hold where
+    /// its step comes up, or the walk does not end in a state satisfying
+    /// `goal` — which cannot happen while the projection keeps every fact the
+    /// sub-planner depends on.
     static func replay(
         _ plan: GOAPHierarchicalPlan<Primitive>,
-        from start: State
-    ) -> GOAPHierarchicalPlan<Primitive> {
+        from start: State,
+        reaching goal: State.Conditions
+    ) -> GOAPHierarchicalPlan<Primitive>? {
+        // Found in this very state: nothing to recompute, nothing to doubt.
         if plan.states[0] == start { return plan }
         var steps: [GOAPHierarchicalPlan<Primitive>.Step] = []
         steps.reserveCapacity(plan.steps.count)
@@ -197,15 +234,19 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
         for step in plan.steps {
             switch step {
             case .primitive(let action):
+                guard actual.satisfies(action.preconditions) else { return nil }
                 actual = actual.applying(action.effects)
                 steps.append(step)
             case .subPlan(let subPlanner, let inner):
-                let replayed = replay(inner, from: actual)
+                guard actual.satisfies(subPlanner.preconditions),
+                      let replayed = replay(inner, from: actual, reaching: subPlanner.subGoal(from: actual))
+                else { return nil }
                 actual = replayed.states[replayed.states.count - 1]
                 steps.append(.subPlan(subPlanner, replayed))
             }
             states.append(actual)
         }
+        guard actual.satisfies(goal) else { return nil }
         return GOAPHierarchicalPlan(steps: steps, states: states)
     }
 
@@ -240,15 +281,25 @@ extension GOAPSubPlanCache where Primitive.State == BooleanWorldState {
     }
 
     /// The facts that expanding `subPlanner` can read or write: preconditions
-    /// and effects of its children and the mask of its sub-goal, recursively
-    /// through nested sub-planners. Children and sub-goals are asked for in
-    /// every state of `sampleStates` (they may depend on the state); add the
-    /// bits any `cost(in:)` or `childrenFor` closure reads in `extra`.
+    /// and effects of its children and the facts its sub-goal names,
+    /// recursively through nested sub-planners.
+    ///
+    /// Children and sub-goals are asked for in every state of `sampleStates`,
+    /// since they may depend on the state: the samples have to cover every
+    /// state in which a `childrenFor` closure gives other children or a
+    /// `subGoal:` closure another goal. For sub-planners with fixed children
+    /// and the default sub-goal one state is enough. With no samples there is
+    /// nothing to go by, and the result keeps every fact.
+    ///
+    /// What cannot be seen this way are the facts a closure *reads* to decide:
+    /// add the bits any `cost(in:)`, `childrenFor` or `subGoal:` closure looks
+    /// at in `extra`.
     public static func relevantMask(
         of subPlanner: GOAPSubPlanner<Primitive>,
         sampleStates: [BooleanWorldState],
         extra: UInt64 = 0
     ) -> UInt64 {
+        guard !sampleStates.isEmpty else { return .max }
         var mask = extra
         var visited: Set<String> = []
         func walk(_ planner: GOAPSubPlanner<Primitive>) {

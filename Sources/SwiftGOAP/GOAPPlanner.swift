@@ -512,7 +512,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 maxNodes: maxNodes,
                 attempts: recovery.attempts
             )
-            if let hit = cache.lookup(wanted, depth: depth, from: state) { return hit }
+            let goal = subPlanner.subGoal(from: state)
+            if let hit = cache.lookup(wanted, depth: depth, from: state, reaching: goal) { return hit }
             key = wanted
         }
         let result = planLevel(
