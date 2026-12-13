@@ -129,6 +129,7 @@ addSelectionBenchmarks(to: &registry)
 addHierarchyBenchmarks(to: &registry)
 addFollowingBenchmarks(to: &registry)
 addAgentBenchmarks(to: &registry)
+addCrowdBenchmarks(to: &registry)
 
 // Progress goes to stderr, and only to a terminal, so that stdout holds the
 // report alone and a log holds no control characters.

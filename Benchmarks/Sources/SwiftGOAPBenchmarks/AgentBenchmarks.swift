@@ -383,3 +383,112 @@ func addAgentBenchmarks(to registry: inout Registry) {
         return sum
     }
 }
+
+// MARK: - A crowd
+
+/// A crowd of guards on patrol, each a `GOAPAgent` with a world of its own,
+/// moved forward a frame at a time: every guard is shown its world and
+/// updated, as a game does once a frame.
+///
+/// A guard walks ten waypoints. One frame in four its step is done and the
+/// world says so; one frame in four something it has no use for changes;
+/// the other two nothing does. A finished patrol starts again, which is the
+/// only thing a guard searches for: one search in forty frames. The guards
+/// start at different points of that cycle, so every frame holds the same
+/// mix of work and a frame costs the same whenever it is taken.
+final class Crowd {
+    /// Facts 0…10 are the waypoints; 11 is "fed"; 20 is the thing nobody
+    /// has a use for.
+    private static let steps = Domains.chain(10).flat.actions
+    private static let goals = [
+        GOAPGoal<BooleanWorldState>(name: "stayFed", conditions: .facts([(11, true)]), priority: 10),
+        GOAPGoal<BooleanWorldState>(name: "patrol", conditions: .facts([(10, true)]), priority: 1),
+    ]
+    private static let actions = steps + [
+        Flat(name: "eat", preconditions: .facts([(11, false), (12, true)]), effects: .facts([(11, true)])),
+    ]
+
+    /// A guard who has reached waypoint `reached`.
+    private static func world(reached: Int) -> BooleanWorldState {
+        .facts((0...10).map { ($0, $0 <= reached) } + [(11, true), (12, false), (20, false)])
+    }
+
+    private var agents: [GOAPAgent<Flat>]
+    private var worlds: [BooleanWorldState]
+    private(set) var frame = 0
+    private(set) var patrolsFinished = 0
+
+    init(size: Int) {
+        agents = (0..<size).map { _ in GOAPAgent(goals: Crowd.goals, actions: Crowd.actions) }
+        // Guard `i` is `i % 40` frames into the forty of a patrol.
+        worlds = (0..<size).map { Crowd.world(reached: ($0 % 40) / 4) }
+    }
+
+    var size: Int { agents.count }
+    var searches: Int { agents.reduce(0) { $0 + $1.diagnostics.searchCount } }
+    var stuck: Int { agents.filter { $0.status == .stuck }.count }
+
+    /// One frame. Returns how many guards have an action to carry on with.
+    func step() -> Int {
+        var busy = 0
+        for index in agents.indices {
+            switch (frame + index) % 4 {
+            case 0:
+                if let action = agents[index].currentAction {
+                    worlds[index] = worlds[index].applying(action.effects)
+                }
+            case 2:
+                let heard = worlds[index].get(20) == true
+                worlds[index].set(20, to: !heard)
+            default:
+                break
+            }
+            let update = agents[index].update(observing: worlds[index])
+            if update.current != nil {
+                busy += 1
+            } else if update.status == .idle {
+                // Round again from the first waypoint.
+                patrolsFinished += 1
+                worlds[index] = Crowd.world(reached: 0)
+            }
+        }
+        frame += 1
+        return busy
+    }
+}
+
+func addCrowdBenchmarks(to registry: inout Registry) {
+    registry.group(
+        "crowd",
+        "one frame for a crowd of patrolling GOAPAgents over BooleanWorldState: every agent shown its world and updated"
+    )
+
+    // The scenario is the same at every size, so it is checked once, on a
+    // crowd small enough to run for many frames in a debug build.
+    let behaves: () -> String? = {
+        let crowd = Crowd(size: 80)
+        for _ in 0..<400 { _ = crowd.step() }
+        if crowd.stuck > 0 { return "\(crowd.stuck) guards are stuck" }
+        // Ten patrols of forty frames each, give or take the one under way.
+        let expected = crowd.size * 400 / 40
+        if abs(crowd.patrolsFinished - expected) > crowd.size {
+            return "\(crowd.patrolsFinished) patrols finished, about \(expected) expected"
+        }
+        // One search a patrol, and nothing else is ever searched for.
+        let searches = crowd.searches
+        if searches < crowd.patrolsFinished || searches > crowd.patrolsFinished + crowd.size {
+            return "\(searches) searches for \(crowd.patrolsFinished) patrols"
+        }
+        return nil
+    }
+
+    for (position, size) in [100, 500, 2000].enumerated() {
+        let crowd = Crowd(size: size)
+        registry.add("crowd", "one frame, every agent updated", variant: "\(size) agents", unit: "frame",
+                     repeatable: false, check: position == 0 ? behaves : { nil }) { n in
+            var sum = 0
+            for _ in 0..<n { sum &+= crowd.step() }
+            return sum
+        }
+    }
+}
