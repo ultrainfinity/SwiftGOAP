@@ -20,6 +20,7 @@ swift test                                              # all 354 tests
 swift test --filter PropertyBasedTests                  # 300 random problems
 swift test --filter PerformanceTests                    # XCTMeasure baselines (macOS only)
 swift build -Xswiftc -strict-concurrency=complete       # Swift 6 concurrency check
+swift package generate-documentation --target SwiftGOAP  # the DocC catalog builds without warnings
 swift run --package-path Tests/NoFoundationLinkCheck     # a client without Foundation links and runs
 ```
 

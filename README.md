@@ -18,11 +18,11 @@ That means you can change the world, add new actions, or shift the agent's goals
 - **Two world-state representations.**
   - `BooleanWorldState` — 64 boolean facts in a single `UInt64`. O(1) compares, O(1) updates, ideal for performance-critical agents.
   - `RichWorldState` — `[String: StateValue]` with bool / int / double / string values, supporting numeric conditions (`>=`, `<`, etc.) and effects (`add`, `subtract`).
-- **A\* planner** with closed-set optimisation, optimal-cost search, and a configurable expansion cap.
-- **Hierarchical planning.** Composite actions (`GOAPSubPlanner`) that are an action and a planner at once — a single step at the top level, a sub-plan of `GOAPTask` children beneath, with the sub-goal defaulting to the composite's own `effects`. Expand lazily with `refine` as execution reaches each composite, or the whole tree up front with `planHierarchically`.
+- **A\* planner** that looks for the cheapest plan, with a closed set, re-opening on a better path and a configurable expansion cap. (The one caveat to "cheapest" is in [Performance notes](#performance-notes).)
+- **Hierarchical planning.** Composite actions (`GOAPSubPlanner`) that are an action and a planner at once — a single step at the top level, a sub-plan of `GOAPTask` children beneath, with the sub-goal defaulting to the composite's own `effects`. Expand lazily with `refine` as execution reaches each composite, or the whole tree up front with `planHierarchically` — optionally through a `GOAPSubPlanCache`, so that agents meeting the same sub-problem do not search it twice.
 - **An agent that runs the plans.** `GOAPAgent` decides each frame which action should be running, from the world as you observe it: it follows the plan, notices when the world jumps ahead or falls back, plans again only when it has to, switches goals, routes around failed actions and resists flicker — as a plain `Sendable` value that never calls into your code.
 - **Search diagnostics.** `search` returns the plan together with everything the search found out: whether a missing plan means the goal is unreachable or the node limit was hit, how much work it took, how near the goal the actions get, and which actions never became applicable.
-- **`GOAPPlan` value type** carrying the action sequence, total cost, and the full trajectory of intermediate states.
+- **`GOAPPlan` value type** carrying the action sequence, total cost, and the full trajectory of intermediate states — and able to say where to pick itself up in the world as observed (`resumeIndex`, `replayed`).
 - **Type-safe facts.** `BooleanWorldState` accepts any `RawRepresentable` whose `RawValue` is `Int`, so you can use enums instead of magic indices.
 - **Multi-goal support** with `.priority` (first-achievable) or `.maxUtility` (best `priority - cost`) selection strategies.
 - **Dynamic action cost.** Override `cost(in: State)` to let action weight depend on the world ("travel to X" varies by distance), and declare `minimumCost` so the planner can hold the cost function to its lower bound.
@@ -41,6 +41,8 @@ Then depend on the `SwiftGOAP` product:
 ```swift
 .target(name: "MyGame", dependencies: ["SwiftGOAP"])
 ```
+
+This README describes `main`. Release 0.1.0 has the planner, both world states, goals and dynamic costs and action sets; hierarchical planning, the sub-plan cache, search diagnostics, `minimumCost`, plan following and `GOAPAgent` come with the next release — see the [changelog](CHANGELOG.md). To use them before that, depend on `branch: "main"` instead of `from: "0.1.0"`.
 
 ## Quick start: combat AI with `BooleanWorldState`
 
@@ -355,6 +357,9 @@ The plan is the one you would get without the cache. A sub-planner is looked up 
 - The A\* loop uses a closed set with reopen-on-better-g, so stale frontier entries are discarded immediately instead of re-expanded.
 - The `GOAPPlanner.maxNodes` cap (default 10,000) protects against runaway searches if your action set has bad cycles or your heuristic is too weak. `search` reports `.nodeLimitReached` when the cap, rather than the goal, is what stopped it.
 - The default heuristic counts unsatisfied facts. It is fast and produces sensible plans, but is not strictly admissible when one action satisfies multiple facts at once. In rare cases the returned plan may be one action longer than truly optimal — the standard GOAP trade-off.
+- The planner is generic over your state and action types, and across a module boundary that generic code is not specialised for them unless you ask. Building with cross-module optimization — `swift build -c release -Xswiftc -cross-module-optimization` — made planning about five times faster on a benchmark of 60 random problems with 24 actions each (52 ms against 10 ms on Apple Silicon). Measure with your own domain.
+- `search` costs more than `plan`, because it keeps track of every action by name: about a quarter more on the same benchmark, and twice as much once cross-module optimization has made everything else cheap. Use `plan` where the report is not needed.
+- A `GOAPAgent` update in an unchanged world costs one state comparison, and the agent searches only when something a search depends on has moved. For hierarchies planned over and over, a `GOAPSubPlanCache` keyed by the facts each sub-planner reads replaces most sub-plan searches with a lookup; keyed by the whole state it only adds work.
 
 ## Why this exists
 
