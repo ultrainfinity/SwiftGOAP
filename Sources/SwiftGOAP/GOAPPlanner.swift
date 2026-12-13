@@ -28,7 +28,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// debug build — and off in a release build, where the search carries on
     /// with the cost the step reported. Internal so the tests can see the
     /// release behaviour from a debug build.
-    var trapsOnCostBelowMinimum = assertionsAreEnabled
+    @usableFromInline var trapsOnCostBelowMinimum = assertionsAreEnabled
 
     public init(maxNodes: Int = 10_000) {
         self.maxNodes = maxNodes
@@ -42,6 +42,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ///
     /// `nil` does not say why there is no plan. Call `search(from:goal:actions:)`
     /// with the same arguments to find out.
+    @inlinable
     public func plan<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -57,6 +58,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ///
     /// The closure is invoked on every node expansion. Keep it cheap; cache
     /// inside the closure if your generation logic is expensive.
+    @inlinable
     public func plan<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -74,6 +76,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// need to know whether to raise `maxNodes` or fix the actions. `plan`
     /// stays the call for the hot path: it finds the same plan and skips the
     /// per-action bookkeeping.
+    @inlinable
     public func search<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -83,6 +86,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     }
 
     /// Same as `search(from:goal:actions:)`, with actions generated per state.
+    @inlinable
     public func search<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -92,6 +96,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     }
 
     /// Convenience overload of `search` that takes a `GOAPGoal`.
+    @inlinable
     public func search<Action: GOAPAction>(
         from start: State,
         goal: GOAPGoal<State>,
@@ -102,6 +107,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
 
     /// Convenience overload of `search` combining `GOAPGoal` with a dynamic
     /// action source.
+    @inlinable
     public func search<Action: GOAPAction>(
         from start: State,
         goal: GOAPGoal<State>,
@@ -120,7 +126,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// `search` about a quarter slower than `plan`, and twice as slow in a
     /// build where cross-module optimization has made everything else cheap,
     /// so it happens only when `trackingActions` is set.
-    private func runSearch<Action: GOAPAction>(
+    @inlinable
+    func runSearch<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
         actionsFor: (State) -> [Action],
@@ -259,6 +266,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     }
 
     /// Convenience overload that takes a `GOAPGoal`.
+    @inlinable
     public func plan<Action: GOAPAction>(
         from start: State,
         goal: GOAPGoal<State>,
@@ -268,6 +276,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     }
 
     /// Convenience overload combining `GOAPGoal` with a dynamic action source.
+    @inlinable
     public func plan<Action: GOAPAction>(
         from start: State,
         goal: GOAPGoal<State>,
@@ -292,6 +301,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ///   planning for every goal, whatever order `goals` is in. Any `Int` is
     ///   a valid priority: a score that would fall below `Int.min` stays
     ///   there.
+    @inlinable
     public func plan<Action: GOAPAction>(
         from start: State,
         goals: [GOAPGoal<State>],
@@ -365,6 +375,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// agent arrives at it, so the sub-plan starts from the real world. The
     /// returned actions can themselves be composite — refine those in turn
     /// when execution reaches them.
+    @inlinable
     public func refine<Composite: GOAPCompositeAction>(
         _ composite: Composite,
         from state: State
@@ -397,6 +408,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// is 0, so `maxDepth: 0` allows no expansion at all. `maxNodes` applies
     /// to each search separately — one per level, plus one per recovery
     /// attempt.
+    @inlinable
     public func planHierarchically<Primitive: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -418,6 +430,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// sub-planners expanded from `cache` where it holds a sub-plan for an
     /// equivalent state, and what is searched added to it — see
     /// `GOAPSubPlanCache`. The top level itself is always searched.
+    @inlinable
     public func planHierarchically<Primitive: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -444,6 +457,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// The closure is invoked on every node expansion of the top-level search
     /// and must return the same tasks, in the same order, each time it is
     /// asked about the same state.
+    @inlinable
     public func planHierarchically<Primitive: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -467,6 +481,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
 
     /// Same as `planHierarchically(from:goal:tasksFor:maxDepth:recovery:)`,
     /// with sub-planners expanded through `cache` — see `GOAPSubPlanCache`.
+    @inlinable
     public func planHierarchically<Primitive: GOAPAction>(
         from start: State,
         goal: State.Conditions,
@@ -490,6 +505,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
 
     /// Expands `subPlanner` from `state` as a level at `depth`, through
     /// `cache` unless it is switched off.
+    @inlinable
     func expand<Primitive: GOAPAction>(
         _ subPlanner: GOAPSubPlanner<Primitive>,
         from state: State,
@@ -542,6 +558,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ///
     /// If no goal can be planned, the failure is that of the highest-priority
     /// goal, or `.noPlan` when `goals` is empty.
+    @inlinable
     public func planHierarchically<Primitive: GOAPAction>(
         from start: State,
         goals: [GOAPGoal<State>],
@@ -567,6 +584,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// with sub-planners expanded through `cache` — see `GOAPSubPlanCache`.
     /// The goals share it: a sub-plan found while planning for one goal
     /// serves the next.
+    @inlinable
     public func planHierarchically<Primitive: GOAPAction>(
         from start: State,
         goals: [GOAPGoal<State>],
@@ -613,7 +631,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
 
     /// Plans one level of a hierarchy and expands its sub-planners. `owner` is
     /// the sub-planner this level belongs to, or `nil` at the top.
-    private func planLevel<Primitive: GOAPAction>(
+    @inlinable
+    func planLevel<Primitive: GOAPAction>(
         from start: State,
         goal: State.Conditions,
         tasksFor: (State) -> [GOAPTask<Primitive>],
@@ -752,6 +771,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// What is wrong with `cost` as the cost of `action` in some state, or
     /// `nil` when it is acceptable: not negative, and not below the action's
     /// declared `minimumCost`.
+    @usableFromInline
     static func costViolation<Action: GOAPAction>(
         of action: Action,
         cost: Int
@@ -766,7 +786,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         return nil
     }
 
-    private func reconstruct<Action: GOAPAction>(
+    @inlinable
+    func reconstruct<Action: GOAPAction>(
         target: State,
         cameFrom: [State: (predecessor: State, action: Action)]
     ) -> (actions: [Action], states: [State]) where Action.State == State {
@@ -784,17 +805,24 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
 
 /// A task tagged with its position in the list its level offered for a state,
 /// so one particular sub-planner can be left out of a recovery search.
-private struct GOAPIndexedTask<Primitive: GOAPAction>: GOAPAction {
-    typealias State = Primitive.State
+@usableFromInline
+struct GOAPIndexedTask<Primitive: GOAPAction>: GOAPAction {
+    @usableFromInline typealias State = Primitive.State
 
-    let index: Int
-    let task: GOAPTask<Primitive>
+    @usableFromInline let index: Int
+    @usableFromInline let task: GOAPTask<Primitive>
 
-    var name: String { task.name }
-    var cost: Int { task.cost }
-    var preconditions: State.Conditions { task.preconditions }
-    var effects: State.Effects { task.effects }
-    var minimumCost: Int { task.minimumCost }
+    @inlinable
+    init(index: Int, task: GOAPTask<Primitive>) {
+        self.index = index
+        self.task = task
+    }
 
-    func cost(in state: State) -> Int { task.cost(in: state) }
+    @inlinable var name: String { task.name }
+    @inlinable var cost: Int { task.cost }
+    @inlinable var preconditions: State.Conditions { task.preconditions }
+    @inlinable var effects: State.Effects { task.effects }
+    @inlinable var minimumCost: Int { task.minimumCost }
+
+    @inlinable func cost(in state: State) -> Int { task.cost(in: state) }
 }

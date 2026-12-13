@@ -17,16 +17,16 @@ func addHarnessBenchmarks(to registry: inout Registry) {
 
 // MARK: - Single operations on a state
 
-// The planner is generic over the state. In an ordinary build of a client
-// its code exists once, for any state, and reaches every operation through
-// the `WorldState` protocol. The functions below are that call and nothing
-// else: the attributes stop the compiler inlining them or making a copy for
-// the concrete type, which it would otherwise do here, where it can see both
-// the caller and the type. A benchmark that goes through them times what an
-// operation costs the planner. The "inlined" flavour of each Boolean
-// benchmark is the same call written against the concrete type — what the
-// planner pays in a build with cross-module optimization, and the least the
-// operation can cost.
+// Each operation is timed two ways. The functions below call it through the
+// `WorldState` protocol and nothing else: the attributes stop the compiler
+// inlining them or making a copy for the concrete type, which it would
+// otherwise do here, where it can see both the caller and the type. That is
+// what the operation costs generic code that has not been compiled for the
+// state, and it is a call that can be told from the loop around it. The
+// "inlined" flavour of each Boolean benchmark is the same call written
+// against the concrete type — what the planner pays, now that a client's
+// build compiles it for the client's state — and in a loop this tight it is
+// mostly the loop.
 
 @inline(never) @_semantics("optimize.sil.specialize.generic.never")
 private func satisfies<State: WorldState>(_ state: State, _ conditions: State.Conditions) -> Bool {
@@ -65,8 +65,8 @@ private func equal<Value: Equatable>(_ value: Value, _ other: Value) -> Bool {
 func addPrimitiveBenchmarks(to registry: inout Registry) {
     registry.group(
         "state",
-        "one operation on a state of 16 facts, called through the WorldState protocol as the planner calls it; "
-            + "\"inlined\" is the same call on the concrete type"
+        "one operation on a state of 16 facts, called through the WorldState protocol as unspecialised code calls it; "
+            + "\"inlined\" is the same call on the concrete type, as the planner makes it"
     )
 
     var generator = SeededGenerator(seed: 0x57A7E)

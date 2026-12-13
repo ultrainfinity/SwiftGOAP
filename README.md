@@ -353,13 +353,13 @@ The plan is the one you would get without the cache. A sub-planner is looked up 
 
 ## Performance notes
 
-- `BooleanWorldState` operations are single 64-bit ALU ops. Plans of 5–10 actions over a dozen action types resolve in tens of microseconds.
+- `BooleanWorldState` operations are single 64-bit ALU ops. Plans of 5–10 actions over a dozen action types resolve in a few microseconds.
 - The A\* loop uses a closed set with reopen-on-better-g, so stale frontier entries are discarded immediately instead of re-expanded.
 - The `GOAPPlanner.maxNodes` cap (default 10,000) protects against runaway searches if your action set has bad cycles or your heuristic is too weak. `search` reports `.nodeLimitReached` when the cap, rather than the goal, is what stopped it.
 - The default heuristic counts unsatisfied facts. It is fast and produces sensible plans, but is not strictly admissible when one action satisfies multiple facts at once. In rare cases the returned plan may be one action longer than truly optimal — the standard GOAP trade-off.
-- The planner and the agent are generic over your state and action types, and across a module boundary that generic code is not specialised for them unless you ask. Building with cross-module optimization — `swift build -c release -Xswiftc -cross-module-optimization` — makes planning with `BooleanWorldState` four to six times faster and an agent update four to eighteen times faster on the [benchmark suite](#benchmarks). It does much less for `RichWorldState` (1.1–1.7×), whose time goes into its dictionary, and nothing for choosing among several goals with `plan(from:goals:actions:selectingBy:)`. Measure with your own domain.
-- `search` costs more than `plan`, because it keeps track of every action by name: about a fifth more on a set of random problems, and twice as much once cross-module optimization has made everything else cheap. Use `plan` where the report is not needed.
-- A `GOAPAgent` update in an unchanged world makes no search and costs under a microsecond, and the agent searches only when something a search depends on has moved. For hierarchies planned over and over, a `GOAPSubPlanCache` keyed by the facts each sub-planner reads replaces most sub-plan searches with a lookup; keyed by the whole state it only adds work.
+- The planner and the agent are generic over your state and action types. Their hot paths — the search, plan following, the agent's update, the sub-plan cache and every operation of `BooleanWorldState` — are `@inlinable`, so an ordinary release build of your code compiles them for your own types; nothing has to be switched on. On the [benchmark suite](#benchmarks) cross-module optimization adds nothing measurable to that except about a tenth in a crowd of agents.
+- `search` costs about twice what `plan` does on a set of random problems, because it keeps track of every action by name. Use `plan` where the report is not needed.
+- A `GOAPAgent` update in an unchanged world makes no search and costs about 65 ns; when a fact the agent has no use for changes, about half a microsecond. The agent searches only when something a search depends on has moved. For hierarchies planned over and over, a `GOAPSubPlanCache` keyed by the facts each sub-planner reads replaces most sub-plan searches with a lookup; keyed by the whole state it only adds work.
 
 ## Benchmarks
 
@@ -369,43 +369,44 @@ The repository carries a benchmark suite as a package of its own:
 swift run -c release --package-path Benchmarks
 ```
 
-It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following and the agent — 66 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
+It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent and a crowd of agents — 69 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
 
-A selection from an Apple M4 (release build, Swift 6, medians):
+A selection from an Apple M4 (ordinary release build, Swift 6, medians):
 
 | | `BooleanWorldState` | `RichWorldState` | |
 |---|---:|---:|---:|
 | `satisfies`, 2 conditions | 2.5 ns | 53 ns | 21× |
-| `applying`, 2 effects | 1.7 ns | 174 ns | 100× |
-| `heuristicDistance`, 4 conditions | 1.7 ns | 112 ns | 67× |
-| hash | 17 ns | 233 ns | 14× |
-| plan, 3 steps of 5 actions | 8.7 µs | 19 µs | 2.2× |
-| plan, chain of 10 steps | 14 µs | 49 µs | 3.6× |
-| plan, 1 step of 30 actions, state of 16 facts | 20 µs | 103 µs | 5.3× |
-| the same, state of 64 facts | 20 µs | 301 µs | 15× |
-| plan, 8 steps of 72 actions, state of 40 facts | 3.1 ms | 30 ms | 9.5× |
-| no plan, 1024 states searched | 2.1 ms | 7.4 ms | 3.6× |
-| 20 random problems, 24 actions each | 18 ms | 84 ms | 4.7× |
+| `applying`, 2 effects | 1.7 ns | 170 ns | 100× |
+| `heuristicDistance`, 4 conditions | 1.6 ns | 113 ns | 69× |
+| hash | 16 ns | 231 ns | 14× |
+| plan, 3 steps of 5 actions | 2.0 µs | 12 µs | 6.2× |
+| plan, chain of 10 steps | 2.9 µs | 36 µs | 12× |
+| plan, 1 step of 30 actions, state of 16 facts | 4.8 µs | 84 µs | 17× |
+| the same, state of 64 facts | 4.7 µs | 265 µs | 56× |
+| plan, 8 steps of 72 actions, state of 40 facts | 0.69 ms | 26 ms | 39× |
+| no plan, 1024 states searched | 0.33 ms | 5.5 ms | 16× |
+| 20 random problems, 24 actions each | 3.3 ms | 64 ms | 19× |
 
-The single operations are timed as the planner reaches them in an ordinary build, through the `WorldState` protocol. Where the compiler can see the concrete type, the three `BooleanWorldState` operations cost 0.5–0.7 ns.
+The single operations are timed through the `WorldState` protocol, as generic code that has not been compiled for the state reaches them. The planner is compiled for your state, and there the three `BooleanWorldState` operations cost 0.5–0.7 ns.
 
-| | ordinary build | with cross-module optimization | |
-|---|---:|---:|---:|
-| 20 random problems, `plan`, `BooleanWorldState` | 18 ms | 3.3 ms | 5.4× |
-| the same, `RichWorldState` | 84 ms | 64 ms | 1.3× |
-| the same, `search`, `BooleanWorldState` | 22 ms | 6.7 ms | 3.2× |
-| choosing among 8 goals by utility, 8 searches | 112 µs | 118 µs | — |
-| hierarchical plan, two nested sub-planners | 26 µs | 7.9 µs | 3.3× |
-| the same with recovery, through a cache keyed by relevant facts | 16 µs | 4.8 µs | 3.3× |
-| agent update, world unchanged | 0.87 µs | 65 ns | 13× |
-| agent errand, 10 actions from first update to goal | 107 µs | 10 µs | 10× |
+| With `BooleanWorldState` | |
+|---|---:|
+| choosing among 8 goals by utility, 8 searches | 24 µs |
+| 20 random problems with `search` instead of `plan` | 6.7 ms |
+| hierarchical plan, two nested sub-planners | 6.3 µs |
+| the same with recovery, through a cache keyed by relevant facts | 4.0 µs |
+| agent update, world unchanged | 65 ns |
+| agent update, a fact the agent has no use for changed | 0.51 µs |
+| agent errand, 10 actions from first update to goal | 10 µs |
+| one frame for 2000 patrolling agents, every one updated | 1.07 ms |
 
 What the numbers say:
 
-1. **An operation on a `BooleanWorldState` is a couple of nanoseconds; on a `RichWorldState`, tens to hundreds**, because every one of them goes through a dictionary.
-2. **A whole plan narrows that gap to a few times**, because the search spends most of its time in its own tables, not in the state. It widens again with the size of the state more than with anything else: `RichWorldState` copies all of its facts for every action it tries, so the same search over a state four times as large takes three times as long, where `BooleanWorldState` does not notice.
-3. **Cross-module optimization is worth four to six times in planning with `BooleanWorldState`, and up to eighteen in the agent.** The planner and the agent are generic, and an ordinary build does not specialise them for your types: `swift build -c release -Xswiftc -cross-module-optimization` does. It is worth little with `RichWorldState`, and nothing yet for choosing among several goals.
-4. **The sub-plan cache nearly halves the cost of a hierarchical plan when keyed by the facts its sub-planners read**, and makes it half again as slow when keyed by the whole state for a crowd in which no state recurs.
+1. **An operation on a `BooleanWorldState` is a nanosecond or two; on a `RichWorldState`, tens to hundreds**, because every one of them goes through a dictionary.
+2. **On whole plans `RichWorldState` is 6 to 20 times slower on small states, and more as the state grows**: it copies all of its facts for every action it tries, so the same search over a state four times as large takes three times as long, where `BooleanWorldState` does not notice.
+3. **Nothing has to be switched on to get these numbers.** The hot paths are `@inlinable`, so an ordinary release build compiles the planner and the agent for your types. Before that was so, the same build was 4–6 times slower at planning with `BooleanWorldState` and 10 times slower at running a crowd.
+4. **A crowd is cheap.** A frame for 2000 agents on patrol — one in four finishing a step, one in four seeing something change, one in forty planning — takes about a millisecond: half a microsecond an agent.
+5. **The sub-plan cache takes four tenths off a hierarchical plan when keyed by the facts its sub-planners read**, and makes it 1.6 times as slow when keyed by the whole state for a crowd in which no state recurs.
 
 Pick `BooleanWorldState` when your facts are all boolean and many agents plan every frame. Pick `RichWorldState` when you need numbers (health, ammunition, resources) or facts that are not known in advance.
 

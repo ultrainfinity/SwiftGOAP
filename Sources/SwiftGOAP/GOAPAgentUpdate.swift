@@ -31,6 +31,12 @@ public struct GOAPActionEnd<Action: GOAPAction>: Sendable {
     public let action: Action
     /// Why it is over.
     public let reason: GOAPActionEndReason
+
+    @inlinable
+    init(action: Action, reason: GOAPActionEndReason) {
+        self.action = action
+        self.reason = reason
+    }
 }
 
 /// Why a search ran during an update.
@@ -84,6 +90,21 @@ public struct GOAPAgentUpdate<Action: GOAPAction>: Sendable {
     /// ending or starting: when the plan for the new goal begins with the
     /// action already running, that action simply carries on.
     public let goalChanged: Bool
+
+    @inlinable
+    init(
+        ended: GOAPActionEnd<Action>?, started: Action?, current: Action?, goal: GOAPGoal<Action.State>?,
+        status: GOAPAgentStatus, search: GOAPSearchTrigger?, isHeldByInertia: Bool, goalChanged: Bool
+    ) {
+        self.ended = ended
+        self.started = started
+        self.current = current
+        self.goal = goal
+        self.status = status
+        self.search = search
+        self.isHeldByInertia = isHeldByInertia
+        self.goalChanged = goalChanged
+    }
 }
 
 extension GOAPAgentUpdate: CustomStringConvertible {
@@ -157,6 +178,13 @@ public struct GOAPActionBan: Equatable, Sendable {
     public let until: Int
     /// How many times in a row the action has failed.
     public let consecutiveFailures: Int
+
+    @inlinable
+    init(name: String, until: Int, consecutiveFailures: Int) {
+        self.name = name
+        self.until = until
+        self.consecutiveFailures = consecutiveFailures
+    }
 }
 
 /// A goal the agent found no plan for, with the search that says why.
@@ -168,20 +196,38 @@ public struct GOAPGoalFailure<Action: GOAPAction>: Sendable {
     public let report: GOAPSearchReport<Action>
     /// The agent time of that search.
     public let time: Int
+
+    @inlinable
+    init(goal: String, report: GOAPSearchReport<Action>, time: Int) {
+        self.goal = goal
+        self.report = report
+        self.time = time
+    }
 }
 
 /// What a `GOAPAgent` knows about its own trouble.
 public struct GOAPAgentDiagnostics<Action: GOAPAction>: Sendable {
     /// The most recent search, successful or not.
-    public internal(set) var lastSearch: GOAPSearchReport<Action>?
+    @inlinable public var lastSearch: GOAPSearchReport<Action>? { _lastSearch }
     /// Unsatisfied goals whose last search found no plan, in the order the
     /// agent tries them. When the agent is stuck, this is the explanation.
-    public internal(set) var unplannableGoals: [GOAPGoalFailure<Action>] = []
+    @inlinable public var unplannableGoals: [GOAPGoalFailure<Action>] { _unplannableGoals }
     /// Actions currently left out because they failed.
-    public internal(set) var bannedActions: [GOAPActionBan] = []
+    @inlinable public var bannedActions: [GOAPActionBan] { _bannedActions }
     /// How many searches the agent has run.
-    public internal(set) var searchCount = 0
+    @inlinable public var searchCount: Int { _searchCount }
     /// Failure reports that named an action other than the current one and
     /// were ignored.
-    public internal(set) var staleFailureReports = 0
+    @inlinable public var staleFailureReports: Int { _staleFailureReports }
+
+    // What the properties above hand out. Internal, and visible to inlined
+    // code so that the agent's update, compiled into the caller's build, can
+    // keep them without a call.
+    @usableFromInline var _lastSearch: GOAPSearchReport<Action>?
+    @usableFromInline var _unplannableGoals: [GOAPGoalFailure<Action>] = []
+    @usableFromInline var _bannedActions: [GOAPActionBan] = []
+    @usableFromInline var _searchCount = 0
+    @usableFromInline var _staleFailureReports = 0
+
+    @usableFromInline init() {}
 }

@@ -43,8 +43,8 @@ public protocol GOAPAction: Sendable {
 }
 
 extension GOAPAction {
-    public func cost(in state: State) -> Int { cost }
-    public var minimumCost: Int { 0 }
+    @inlinable public func cost(in state: State) -> Int { cost }
+    @inlinable public var minimumCost: Int { 0 }
 }
 
 /// A concrete `GOAPAction` value type. Use this when you don't need to attach
@@ -57,7 +57,7 @@ public struct BasicAction<State: WorldState>: GOAPAction, Sendable {
     public let effects: State.Effects
 
     /// A basic action costs the same in every state, so the bound is exact.
-    public var minimumCost: Int { cost }
+    @inlinable public var minimumCost: Int { cost }
 
     public init(
         name: String,
@@ -123,9 +123,9 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     /// The least `cost(in:)` returns: `cost` itself when no `dynamicCost` was
     /// given, otherwise the bound passed to the initializer (0 by default).
     public let minimumCost: Int
-    private let resolveCost: (@Sendable (State) -> Int)?
-    private let resolveChildren: @Sendable (State) -> [GOAPTask<Primitive>]
-    private let resolveSubGoal: @Sendable (State) -> State.Conditions
+    @usableFromInline let resolveCost: (@Sendable (State) -> Int)?
+    @usableFromInline let resolveChildren: @Sendable (State) -> [GOAPTask<Primitive>]
+    @usableFromInline let resolveSubGoal: @Sendable (State) -> State.Conditions
 
     /// Creates a sub-planner whose children are generated per state.
     ///
@@ -231,6 +231,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
         )
     }
 
+    @inlinable
     public func cost(in state: State) -> Int {
         resolveCost?(state) ?? cost
     }
@@ -253,10 +254,12 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
         return nil
     }
 
+    @inlinable
     public func subActions(in state: State) -> [GOAPTask<Primitive>] {
         resolveChildren(state)
     }
 
+    @inlinable
     public func subGoal(from state: State) -> State.Conditions {
         resolveSubGoal(state)
     }
@@ -359,6 +362,7 @@ public enum GOAPTask<Primitive: GOAPAction>: GOAPAction, Sendable {
     case primitive(Primitive)
     case subPlanner(GOAPSubPlanner<Primitive>)
 
+    @inlinable
     public var name: String {
         switch self {
         case .primitive(let action):  return action.name
@@ -366,6 +370,7 @@ public enum GOAPTask<Primitive: GOAPAction>: GOAPAction, Sendable {
         }
     }
 
+    @inlinable
     public var cost: Int {
         switch self {
         case .primitive(let action):  return action.cost
@@ -373,6 +378,7 @@ public enum GOAPTask<Primitive: GOAPAction>: GOAPAction, Sendable {
         }
     }
 
+    @inlinable
     public var preconditions: State.Conditions {
         switch self {
         case .primitive(let action):  return action.preconditions
@@ -380,6 +386,7 @@ public enum GOAPTask<Primitive: GOAPAction>: GOAPAction, Sendable {
         }
     }
 
+    @inlinable
     public var effects: State.Effects {
         switch self {
         case .primitive(let action):  return action.effects
@@ -387,6 +394,7 @@ public enum GOAPTask<Primitive: GOAPAction>: GOAPAction, Sendable {
         }
     }
 
+    @inlinable
     public func cost(in state: State) -> Int {
         switch self {
         case .primitive(let action):  return action.cost(in: state)
@@ -394,6 +402,7 @@ public enum GOAPTask<Primitive: GOAPAction>: GOAPAction, Sendable {
         }
     }
 
+    @inlinable
     public var minimumCost: Int {
         switch self {
         case .primitive(let action):  return action.minimumCost

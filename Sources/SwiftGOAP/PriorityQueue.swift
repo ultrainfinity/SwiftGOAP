@@ -3,23 +3,26 @@
 /// `enqueue` is O(log n), `dequeue` is O(log n), `peek` is O(1). Stable order
 /// is not preserved between elements with equal priority.
 public struct PriorityQueue<Element> {
-    private var heap: [(priority: Int, element: Element)] = []
+    @usableFromInline var heap: [(priority: Int, element: Element)]
 
-    public init() {}
+    @inlinable
+    public init() { heap = [] }
 }
 
 extension PriorityQueue: Sendable where Element: Sendable {}
 
 extension PriorityQueue {
 
-    public var isEmpty: Bool { heap.isEmpty }
-    public var count: Int { heap.count }
+    @inlinable public var isEmpty: Bool { heap.isEmpty }
+    @inlinable public var count: Int { heap.count }
 
+    @inlinable
     public mutating func enqueue(_ element: Element, priority: Int) {
         heap.append((priority, element))
         siftUp(from: heap.count - 1)
     }
 
+    @inlinable
     public mutating func dequeue() -> Element? {
         guard !heap.isEmpty else { return nil }
         heap.swapAt(0, heap.count - 1)
@@ -30,11 +33,13 @@ extension PriorityQueue {
         return last.element
     }
 
+    @inlinable
     public func peek() -> Element? {
         heap.first?.element
     }
 
-    private mutating func siftUp(from index: Int) {
+    @inlinable
+    mutating func siftUp(from index: Int) {
         var i = index
         while i > 0 {
             let parent = (i - 1) / 2
@@ -47,7 +52,8 @@ extension PriorityQueue {
         }
     }
 
-    private mutating func siftDown(from index: Int) {
+    @inlinable
+    mutating func siftDown(from index: Int) {
         var i = index
         let n = heap.count
         while true {

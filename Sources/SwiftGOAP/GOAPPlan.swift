@@ -18,6 +18,7 @@ public struct GOAPPlan<Action: GOAPAction>: Sendable {
     /// Sum of the action costs, evaluated in the state each action would run
     /// in. For actions that override `cost(in:)` this respects context; for
     /// plain actions it matches the sum of static `cost` values.
+    @inlinable
     public var totalCost: Int {
         var total = 0
         for (i, action) in actions.enumerated() {
@@ -27,11 +28,12 @@ public struct GOAPPlan<Action: GOAPAction>: Sendable {
     }
 
     /// Number of actions in the plan.
-    public var count: Int { actions.count }
+    @inlinable public var count: Int { actions.count }
 
     /// Whether the plan contains no actions (start already satisfied the goal).
-    public var isEmpty: Bool { actions.isEmpty }
+    @inlinable public var isEmpty: Bool { actions.isEmpty }
 
+    @inlinable
     public init(actions: [Action], states: [Action.State]) {
         precondition(
             states.count == actions.count + 1,
@@ -86,6 +88,7 @@ extension GOAPPlan {
     /// `state` has to hold every fact the remaining effects touch — the same
     /// contract as planning from it. A `RichWorldState` that lacks a fact an
     /// `.add` or `.subtract` reaches stops the program rather than giving `nil`.
+    @inlinable
     public func resumeIndex(from state: Action.State, goal: Action.State.Conditions) -> Int? {
         var index = actions.count
         while index >= 0 {
@@ -96,6 +99,7 @@ extension GOAPPlan {
     }
 
     /// Convenience overload that takes a `GOAPGoal`.
+    @inlinable
     public func resumeIndex(from state: Action.State, goal: GOAPGoal<Action.State>) -> Int? {
         resumeIndex(from: state, goal: goal.conditions)
     }
@@ -112,6 +116,7 @@ extension GOAPPlan {
     ///
     /// `index` may be anything from 0 to `count`; at `count` the result is an
     /// empty plan that starts and ends in `state`.
+    @inlinable
     public func replayed(from state: Action.State, startingAt index: Int = 0) -> GOAPPlan<Action>? {
         precondition(
             index >= 0 && index <= actions.count,
@@ -129,7 +134,8 @@ extension GOAPPlan {
 
     /// Whether the actions from `index` on, carried out from `state`, have
     /// their preconditions met and end in a state satisfying `goal`.
-    private func remainder(
+    @inlinable
+    func remainder(
         from index: Int,
         reaches goal: Action.State.Conditions,
         startingIn state: Action.State
@@ -170,6 +176,7 @@ public struct GOAPHierarchicalPlan<Primitive: GOAPAction>: Sendable {
     /// The executable primitives in order, with their trajectory. `totalCost`
     /// sums the costs of the primitives, not the costs declared by the
     /// sub-planners that were expanded into them.
+    @inlinable
     public var flattened: GOAPPlan<Primitive> {
         var actions: [Primitive] = []
         var trajectory: [Primitive.State] = [states[0]]
@@ -187,6 +194,7 @@ public struct GOAPHierarchicalPlan<Primitive: GOAPAction>: Sendable {
         return GOAPPlan(actions: actions, states: trajectory)
     }
 
+    @inlinable
     public init(steps: [Step], states: [Primitive.State]) {
         precondition(
             states.count == steps.count + 1,
@@ -234,6 +242,7 @@ public enum GOAPHierarchyRecovery: Equatable, Sendable {
     /// exists, the failure that triggered the last attempt is reported.
     case replan(maxAttempts: Int)
 
+    @inlinable
     var attempts: Int {
         switch self {
         case .none: return 0
