@@ -118,6 +118,25 @@ extension BooleanWorldState {
         hasher.combine(_bits)
         hasher.combine(_mask)
     }
+
+    /// The two words multiplied together, each first set off by a constant
+    /// of its own, and the two halves of the 128-bit product folded into one.
+    ///
+    /// One multiplication, where `hash(into:)` runs SipHash over sixteen
+    /// bytes. Every bit of either word reaches both halves of the product, so
+    /// a difference in the 64th fact spreads as one in the first does, which
+    /// a plain multiplication, carrying only upwards, does not manage. Two
+    /// different states can still share a value, as with any hash, at about
+    /// the rate chance gives.
+    ///
+    /// The words themselves are folded in last. A product is zero whenever
+    /// either factor is, whatever the other: without them every state whose
+    /// `mask` happened to be the second constant would hash alike.
+    @inlinable
+    public var searchHash: UInt64 {
+        let product = (_bits ^ 0xC2B2_AE3D_27D4_EB4F).multipliedFullWidth(by: _mask ^ 0x1656_67B1_9E37_79F9)
+        return product.high ^ product.low ^ _bits ^ (_mask << 32 | _mask >> 32)
+    }
 }
 
 // MARK: - Printing
