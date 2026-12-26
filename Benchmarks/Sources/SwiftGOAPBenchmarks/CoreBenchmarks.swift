@@ -217,6 +217,12 @@ private func expansions<Action: GOAPAction>(_ problem: Problem<Action>, _ planne
     planner.search(from: problem.start, goal: problem.goal, actions: problem.actions).statistics.expandedNodes
 }
 
+/// The search a planning benchmark times, counted. `plan` and `search` are
+/// the same search; `search` is the one that says what it did.
+private func searchCounts<Action: GOAPAction>(_ problem: Problem<Action>, _ planner: GOAPPlanner<Action.State>) -> [Count] {
+    counts(of: planner.search(from: problem.start, goal: problem.goal, actions: problem.actions))
+}
+
 /// Registers one problem in both representations, checking that both find a
 /// plan of the length the benchmark's name promises and get there by
 /// expanding the same number of nodes — the same search, on two kinds of
@@ -233,7 +239,8 @@ private func addPair<Facts: Flags>(
     let flatPlanner = GOAPPlanner<BooleanWorldState>()
     let richPlanner = GOAPPlanner<RichWorldState<Facts>>()
 
-    registry.add("planning", name, variant: "Boolean", unit: "plan", expansions: { expansions(flat, flatPlanner) }, check: {
+    registry.add("planning", name, variant: "Boolean", unit: "plan", expansions: { expansions(flat, flatPlanner) },
+                 counters: { searchCounts(flat, flatPlanner) }, check: {
         let found = planLength(flat, flatPlanner)
         return found == length ? nil : "expected a plan of \(length), got \(found)"
     }) { n in
@@ -241,7 +248,8 @@ private func addPair<Facts: Flags>(
         for _ in 0..<n { sum &+= planLength(flat, flatPlanner) }
         return sum
     }
-    registry.add("planning", name, variant: "Rich", unit: "plan", expansions: { expansions(rich, richPlanner) }, check: {
+    registry.add("planning", name, variant: "Rich", unit: "plan", expansions: { expansions(rich, richPlanner) },
+                 counters: { searchCounts(rich, richPlanner) }, check: {
         let found = planLength(rich, richPlanner)
         if found != length { return "expected a plan of \(length), got \(found)" }
         let nodes = (expansions(flat, flatPlanner), expansions(rich, richPlanner))
@@ -273,7 +281,7 @@ func addPlanningBenchmarks(to registry: inout Registry) {
         let wide = Domains.fan(30, facts: Facts.count).rich(facts)
         let widePlanner = GOAPPlanner<RichWorldState<Facts>>()
         registry.add("planning", "fan (30 actions, state of \(Facts.count) facts)", variant: "Rich", unit: "plan",
-                     expansions: { expansions(wide, widePlanner) }, check: {
+                     expansions: { expansions(wide, widePlanner) }, counters: { searchCounts(wide, widePlanner) }, check: {
             let found = planLength(wide, widePlanner)
             if found != 1 { return "expected a plan of 1, got \(found)" }
             // One node, thirty successors, as at any other size of state.
@@ -296,7 +304,7 @@ func addPlanningBenchmarks(to registry: inout Registry) {
     let crafting = Domains.crafting
     let richPlanner = GOAPPlanner<RichWorldState<Craft>>()
     registry.add("planning", "crafting, numeric (Rich only)", unit: "plan",
-                 expansions: { expansions(crafting, richPlanner) }, check: {
+                 expansions: { expansions(crafting, richPlanner) }, counters: { searchCounts(crafting, richPlanner) }, check: {
         guard let plan = richPlanner.plan(from: crafting.start, goal: crafting.goal, actions: crafting.actions) else {
             return "no plan"
         }
@@ -313,7 +321,7 @@ func addPlanningBenchmarks(to registry: inout Registry) {
         tradePlanner.search(from: Trade.start, goal: Trade.goal, actions: Trade.actions)
     }
     registry.add("planning", "trade (30 flags and 6 numbers, cost read from the state)", variant: "Rich", unit: "plan",
-                 expansions: { tradeReport().statistics.expandedNodes }, check: {
+                 expansions: { tradeReport().statistics.expandedNodes }, counters: { counts(of: tradeReport()) }, check: {
         guard let plan = tradeReport().plan else { return "no plan: \(tradeReport())" }
         if plan.count != Trade.planLength { return "expected \(Trade.planLength) steps, got \(plan.actions.map(\.name))" }
         // The second flight is made on a low tank and is charged for it.
@@ -371,6 +379,12 @@ func addPlanningBenchmarks(to registry: inout Registry) {
         return steps
     }
 
+    func tally<Action: GOAPAction>(_ set: [Problem<Action>], _ planner: GOAPPlanner<Action.State>) -> [Count] {
+        var tally = SearchTally()
+        for problem in set { tally.add(planner.search(from: problem.start, goal: problem.goal, actions: problem.actions)) }
+        return tally.counts
+    }
+
     // The two representations must agree on every problem, or they are not
     // being compared on the same work.
     let agree: () -> String? = {
@@ -383,13 +397,15 @@ func addPlanningBenchmarks(to registry: inout Registry) {
     }
 
     registry.add("problem sets", setName, variant: "plan, Boolean", unit: "set",
-                 expansions: { outcome(flatProblems, flatPlanner).expanded }, check: agree) { n in
+                 expansions: { outcome(flatProblems, flatPlanner).expanded },
+                 counters: { tally(flatProblems, flatPlanner) }, check: agree) { n in
         var sum = 0
         for _ in 0..<n { sum &+= steps(flatProblems, flatPlanner) }
         return sum
     }
     registry.add("problem sets", setName, variant: "plan, Rich", unit: "set",
-                 expansions: { outcome(richProblems, richSetPlanner).expanded }) { n in
+                 expansions: { outcome(richProblems, richSetPlanner).expanded },
+                 counters: { tally(richProblems, richSetPlanner) }) { n in
         var sum = 0
         for _ in 0..<n { sum &+= steps(richProblems, richSetPlanner) }
         return sum
@@ -476,20 +492,24 @@ func addSelectionBenchmarks(to registry: inout Registry) {
         }
     }
 
+    func choice(_ goals: [GOAPGoal<BooleanWorldState>], _ strategy: GoalSelectionStrategy) -> () -> [Count] {
+        { [Count("chosenPriority", chosen(goals, strategy)), Count("searches", searches(goals, strategy))] }
+    }
+
     registry.add("goals", "choose a goal", variant: ".priority", unit: "choice",
-                 check: holds(far, .priority, searches: 1)) { n in
+                 counters: choice(far, .priority), check: holds(far, .priority, searches: 1)) { n in
         var sum = 0
         for _ in 0..<n { sum &+= chosen(far, .priority) }
         return sum
     }
     registry.add("goals", "choose a goal", variant: ".maxUtility, priorities far apart: 1 search", unit: "choice",
-                 check: holds(far, .maxUtility, searches: 1)) { n in
+                 counters: choice(far, .maxUtility), check: holds(far, .maxUtility, searches: 1)) { n in
         var sum = 0
         for _ in 0..<n { sum &+= chosen(far, .maxUtility) }
         return sum
     }
     registry.add("goals", "choose a goal", variant: ".maxUtility, priorities close: 8 searches", unit: "choice",
-                 check: holds(close, .maxUtility, searches: 8)) { n in
+                 counters: choice(close, .maxUtility), check: holds(close, .maxUtility, searches: 8)) { n in
         var sum = 0
         for _ in 0..<n { sum &+= chosen(close, .maxUtility) }
         return sum
@@ -505,7 +525,9 @@ func addSelectionBenchmarks(to registry: inout Registry) {
         for _ in 0..<n { sum &+= planner.plan(from: chain.start, goal: chain.goal, actions: chain.actions)?.count ?? -1 }
         return sum
     }
-    registry.add("generated actions", "chain (10 steps)", variant: "actionsFor: the same array", unit: "plan") { n in
+    registry.add("generated actions", "chain (10 steps)", variant: "actionsFor: the same array", unit: "plan", counters: {
+        counts(of: planner.search(from: chain.start, goal: chain.goal, actionsFor: { _ in chain.actions }))
+    }) { n in
         var sum = 0
         for _ in 0..<n {
             sum &+= planner.plan(from: chain.start, goal: chain.goal, actionsFor: { _ in chain.actions })?.count ?? -1
@@ -514,7 +536,11 @@ func addSelectionBenchmarks(to registry: inout Registry) {
     }
     // The pattern the feature is for: build, per state, only the actions
     // that make sense there. Here that is the one step that can be taken.
-    registry.add("generated actions", "chain (10 steps)", variant: "actionsFor: built per state", unit: "plan", check: {
+    registry.add("generated actions", "chain (10 steps)", variant: "actionsFor: built per state", unit: "plan", counters: {
+        counts(of: planner.search(from: chain.start, goal: chain.goal, actionsFor: { state in
+            (0..<10).filter { state.get($0) == true && state.get($0 + 1) == false }.map { chain.actions[$0] }
+        }))
+    }, check: {
         let plan = planner.plan(from: chain.start, goal: chain.goal, actionsFor: { state in
             (0..<10).filter { state.get($0) == true && state.get($0 + 1) == false }.map { chain.actions[$0] }
         })
@@ -556,7 +582,9 @@ func addSelectionBenchmarks(to registry: inout Registry) {
         }
         return sum
     }
-    registry.add("generated actions", "chain (10 steps)", variant: "actionsFor: built per state, Rich", unit: "plan", check: {
+    registry.add("generated actions", "chain (10 steps)", variant: "actionsFor: built per state, Rich", unit: "plan", counters: {
+        counts(of: richPlanner.search(from: richChain.start, goal: richChain.goal, actionsFor: stepsBuilt))
+    }, check: {
         let report = richPlanner.search(from: richChain.start, goal: richChain.goal, actionsFor: stepsBuilt)
         if report.plan?.count != 10 { return "expected 10 steps" }
         return report.statistics.expandedNodes == 10 ? nil : "expected 10 nodes expanded, got \(report.statistics)"

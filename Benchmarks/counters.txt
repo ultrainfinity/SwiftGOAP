@@ -1,0 +1,424 @@
+# What every benchmark's scenario does, counted: the nodes a search expands, the
+# answers a cache gives, the searches an agent makes. The counts depend on the
+# library's code and on nothing else — not the machine, not the build, not the
+# run — so a line that changes here is behaviour that changed. CI compares the
+# counts of every pull request with this file. To check, and to write it afresh
+# when a change is meant:
+#
+#     swift run --package-path Benchmarks SwiftGOAPBenchmarks --check-counters Benchmarks/counters.txt
+#     swift run --package-path Benchmarks SwiftGOAPBenchmarks --write-counters Benchmarks/counters.txt
+
+planning/combat (3 steps of 5 actions)/Boolean
+  steps 3
+  cost 3
+  expandedNodes 5
+  generatedNodes 6
+  reachedStates 7
+  reopenedNodes 0
+  peakFrontier 3
+
+planning/combat (3 steps of 5 actions)/Rich
+  steps 3
+  cost 3
+  expandedNodes 5
+  generatedNodes 6
+  reachedStates 7
+  reopenedNodes 0
+  peakFrontier 3
+
+planning/chain (5 steps)/Boolean
+  steps 5
+  cost 5
+  expandedNodes 5
+  generatedNodes 5
+  reachedStates 6
+  reopenedNodes 0
+  peakFrontier 1
+
+planning/chain (5 steps)/Rich
+  steps 5
+  cost 5
+  expandedNodes 5
+  generatedNodes 5
+  reachedStates 6
+  reopenedNodes 0
+  peakFrontier 1
+
+planning/chain (10 steps)/Boolean
+  steps 10
+  cost 10
+  expandedNodes 10
+  generatedNodes 10
+  reachedStates 11
+  reopenedNodes 0
+  peakFrontier 1
+
+planning/chain (10 steps)/Rich
+  steps 10
+  cost 10
+  expandedNodes 10
+  generatedNodes 10
+  reachedStates 11
+  reopenedNodes 0
+  peakFrontier 1
+
+planning/chain (20 steps)/Boolean
+  steps 20
+  cost 20
+  expandedNodes 20
+  generatedNodes 20
+  reachedStates 21
+  reopenedNodes 0
+  peakFrontier 1
+
+planning/chain (20 steps)/Rich
+  steps 20
+  cost 20
+  expandedNodes 20
+  generatedNodes 20
+  reachedStates 21
+  reopenedNodes 0
+  peakFrontier 1
+
+planning/fan (1 step of 10 actions)/Boolean
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 10
+  reachedStates 11
+  reopenedNodes 0
+  peakFrontier 10
+
+planning/fan (1 step of 10 actions)/Rich
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 10
+  reachedStates 11
+  reopenedNodes 0
+  peakFrontier 10
+
+planning/fan (1 step of 30 actions)/Boolean
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 30
+  reachedStates 31
+  reopenedNodes 0
+  peakFrontier 30
+
+planning/fan (1 step of 30 actions)/Rich
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 30
+  reachedStates 31
+  reopenedNodes 0
+  peakFrontier 30
+
+planning/fan (1 step of 100 actions)/Boolean
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 100
+  reachedStates 101
+  reopenedNodes 0
+  peakFrontier 100
+
+planning/fan (1 step of 100 actions)/Rich
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 100
+  reachedStates 101
+  reopenedNodes 0
+  peakFrontier 100
+
+planning/fan (30 actions, state of 64 facts)/Boolean
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 30
+  reachedStates 31
+  reopenedNodes 0
+  peakFrontier 30
+
+planning/fan (30 actions, state of 64 facts)/Rich
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 30
+  reachedStates 31
+  reopenedNodes 0
+  peakFrontier 30
+
+planning/fan (30 actions, state of 100 facts)/Rich
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 30
+  reachedStates 31
+  reopenedNodes 0
+  peakFrontier 30
+
+planning/fan (30 actions, state of 200 facts)/Rich
+  steps 1
+  cost 1
+  expandedNodes 1
+  generatedNodes 30
+  reachedStates 31
+  reopenedNodes 0
+  peakFrontier 30
+
+planning/no plan (1024 states searched)/Boolean
+  steps -1
+  cost -1
+  expandedNodes 1024
+  generatedNodes 1023
+  reachedStates 1024
+  reopenedNodes 0
+  peakFrontier 345
+
+planning/no plan (1024 states searched)/Rich
+  steps -1
+  cost -1
+  expandedNodes 1024
+  generatedNodes 1023
+  reachedStates 1024
+  reopenedNodes 0
+  peakFrontier 345
+
+planning/outpost (40 facts, 72 actions)/Boolean
+  steps 8
+  cost 8
+  expandedNodes 149
+  generatedNodes 4973
+  reachedStates 4974
+  reopenedNodes 0
+  peakFrontier 4825
+
+planning/outpost (40 facts, 72 actions)/Rich
+  steps 8
+  cost 8
+  expandedNodes 149
+  generatedNodes 4973
+  reachedStates 4974
+  reopenedNodes 0
+  peakFrontier 4825
+
+planning/crafting, numeric (Rich only)
+  steps 11
+  cost 13
+  expandedNodes 64
+  generatedNodes 81
+  reachedStates 82
+  reopenedNodes 0
+  peakFrontier 19
+
+planning/trade (30 flags and 6 numbers, cost read from the state)/Rich
+  steps 8
+  cost 13
+  expandedNodes 108
+  generatedNodes 923
+  reachedStates 922
+  reopenedNodes 0
+  peakFrontier 814
+
+problem sets/20 problems/plan, Boolean
+  plans 2
+  unreachable 18
+  gaveUp 0
+  steps 9
+  cost 21
+  expandedNodes 6445
+  generatedNodes 7335
+  reachedStates 6920
+  reopenedNodes 1
+
+problem sets/20 problems/plan, Rich
+  plans 2
+  unreachable 18
+  gaveUp 0
+  steps 9
+  cost 21
+  expandedNodes 6445
+  generatedNodes 7335
+  reachedStates 6920
+  reopenedNodes 1
+
+goals/choose a goal/.priority
+  chosenPriority 100
+  searches 1
+
+goals/choose a goal/.maxUtility, priorities far apart: 1 search
+  chosenPriority 100
+  searches 1
+
+goals/choose a goal/.maxUtility, priorities close: 8 searches
+  chosenPriority 100
+  searches 8
+
+generated actions/chain (10 steps)/actionsFor: the same array
+  steps 10
+  cost 10
+  expandedNodes 10
+  generatedNodes 10
+  reachedStates 11
+  reopenedNodes 0
+  peakFrontier 1
+
+generated actions/chain (10 steps)/actionsFor: built per state
+  steps 10
+  cost 10
+  expandedNodes 10
+  generatedNodes 10
+  reachedStates 11
+  reopenedNodes 0
+  peakFrontier 1
+
+generated actions/chain (10 steps)/actionsFor: built per state, Rich
+  steps 10
+  cost 10
+  expandedNodes 10
+  generatedNodes 10
+  reachedStates 11
+  reopenedNodes 0
+  peakFrontier 1
+
+hierarchy/expand the whole tree/recovery: .none
+  plans 96
+  failed 32
+  steps 336
+  cost 464
+
+hierarchy/expand the whole tree/recovery: .replan(3)
+  plans 128
+  failed 0
+  steps 416
+  cost 704
+
+hierarchy/expand the whole tree/recovery: .replan(3), costs from expansion
+  plans 128
+  failed 0
+  steps 416
+  cost 704
+
+hierarchy/top level only (no expansion)
+  plans 128
+  unreachable 0
+  gaveUp 0
+  steps 320
+  cost 576
+  expandedNodes 320
+  generatedNodes 320
+  reachedStates 448
+  reopenedNodes 0
+
+sub-plan cache/plan for the next member/no cache
+  plans 2000
+  failed 0
+  steps 6520
+  cost 10936
+
+sub-plan cache/plan for the next member/cache keyed by the whole state
+  plans 6000
+  failed 0
+  steps 19496
+  cost 32968
+  cacheHits 0
+  cacheNegativeHits 0
+  cacheMisses 8256
+  cacheRejections 0
+  cacheEvictions 5120
+
+sub-plan cache/plan for the next member/cache keyed by relevant facts
+  plans 2000
+  failed 0
+  steps 6520
+  cost 10936
+  cacheHits 1954
+  cacheNegativeHits 480
+  cacheMisses 70
+  cacheRejections 0
+  cacheEvictions 0
+
+sub-plan cache/plan for the next member/no cache, Rich
+  plans 2000
+  failed 0
+  steps 6520
+  cost 10936
+
+sub-plan cache/plan for the next member/cache keyed by relevant facts, Rich
+  plans 2000
+  failed 0
+  steps 6520
+  cost 10936
+  cacheHits 1954
+  cacheNegativeHits 480
+  cacheMisses 70
+  cacheRejections 0
+  cacheEvictions 0
+
+agent/update, world unchanged/plan running
+  updates 1001
+  searches 1
+  updatesWithAnAction 1000
+
+agent/update, world unchanged/stuck
+  updates 1001
+  searches 1
+  updatesWithAnAction 0
+
+agent/update, world unchanged/plan running, Rich state
+  updates 1001
+  searches 1
+  updatesWithAnAction 1000
+
+agent/update, unrelated fact changing/nothing else to do
+  updates 1001
+  searches 1
+  updatesWithAnAction 1000
+
+agent/update, unrelated fact changing/a goal has no plan, retry 1
+  updates 1001
+  searches 1002
+  updatesWithAnAction 1000
+
+agent/update, unrelated fact changing/a goal has no plan, retry 60
+  updates 1001
+  searches 18
+  updatesWithAnAction 1000
+
+agent/errand (10 actions to the goal)/Boolean
+  actions 10
+  searches 1
+
+agent/errand (10 actions to the goal)/Rich
+  actions 10
+  searches 1
+
+agent/setGoals, then update (8 goals)/priorities moved
+  updates 1001
+  searches 8
+  favouriteChosen 1000
+
+crowd/one frame, every agent updated/100 agents
+  frames 128
+  searches 412
+  patrolsFinished 314
+  stuck 0
+  updatesWithAnAction 11700
+
+crowd/one frame, every agent updated/500 agents
+  frames 128
+  searches 2072
+  patrolsFinished 1584
+  stuck 0
+  updatesWithAnAction 58500
+
+crowd/one frame, every agent updated/2000 agents
+  frames 128
+  searches 8300
+  patrolsFinished 6350
+  stuck 0
+  updatesWithAnAction 234000

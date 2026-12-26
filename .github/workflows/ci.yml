@@ -35,6 +35,15 @@ jobs:
         # check that its scenario still does what its name says, and takes
         # the measuring and comparing code through a few samples.
 
+      - name: The scenarios do the work on record
+        run: swift run --package-path Benchmarks SwiftGOAPBenchmarks --check-counters Benchmarks/counters.txt
+        # What a runner can vouch for where it cannot for timings: the nodes
+        # each search expands, the answers the sub-plan cache gives, the
+        # searches an agent makes. They are the same on every machine and
+        # in every build, so any that differs from Benchmarks/counters.txt
+        # is the library doing different work. A change that means to
+        # writes the file afresh (--write-counters) in the same pull request.
+
   linux:
     name: Linux / Swift 6
     runs-on: ubuntu-latest
@@ -75,3 +84,12 @@ jobs:
         # nothing. This keeps the suite compiling, makes every benchmark
         # check that its scenario still does what its name says, and takes
         # the measuring and comparing code through a few samples.
+
+      - name: The scenarios do the work on record
+        run: swift run --package-path Benchmarks SwiftGOAPBenchmarks --check-counters Benchmarks/counters.txt
+        # What a runner can vouch for where it cannot for timings: the nodes
+        # each search expands, the answers the sub-plan cache gives, the
+        # searches an agent makes. They are the same on every machine and
+        # in every build, so any that differs from Benchmarks/counters.txt
+        # is the library doing different work. A change that means to
+        # writes the file afresh (--write-counters) in the same pull request.

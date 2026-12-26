@@ -26,6 +26,11 @@ let usage = """
       --fail-on-regression    with --compare, exit with status 1 if anything got slower
       --smoke                 check every scenario, run it once, and try the measuring
                               and comparing code on a few; no timings are reported
+      --counters              print what the scenarios do, counted (nodes expanded, cache
+                              hits, searches an agent makes), and time nothing
+      --check-counters <file> compare those counts with <file> and exit with status 1 if
+                              any differs; may be given together with --smoke
+      --write-counters <file> write those counts to <file>
       --random-hashing        keep Swift's per-process hash seed (see below)
       --allow-debug           time a debug build anyway
       --help                  show this text
@@ -45,6 +50,12 @@ let usage = """
     several percent from one launch to the next. The suite therefore restarts
     itself with SWIFT_DETERMINISTIC_HASHING=1, so that two runs of the same
     code agree. --random-hashing turns that off.
+
+    The counts are another matter: they are the same on every machine, in a
+    debug build and a release one, with either kind of hashing. A count that
+    differs from the file means the library does different work, so the
+    check wants every one equal — a search that got shorter included. Write
+    the file afresh when the change is meant, and commit it with the change.
     """
 
 func fail(_ message: String) -> Never {
@@ -102,6 +113,9 @@ while !arguments.isEmpty {
         options.thresholdPercent = percent
     case "--fail-on-regression": options.failOnRegression = true
     case "--smoke": options.smoke = true
+    case "--counters": options.printCounters = true
+    case "--check-counters": options.checkCountersPath = value()
+    case "--write-counters": options.writeCountersPath = value()
     case "--allow-debug": options.allowDebug = true
     case "--random-hashing": break
     case "--one-process": options.oneProcess = true
@@ -223,8 +237,59 @@ guard broken.isEmpty else {
     fail("these benchmarks do not measure what they claim to:\n  " + broken.joined(separator: "\n  "))
 }
 
+if options.wantsCounters {
+    if options.writeCountersPath != nil && !options.filters.isEmpty {
+        fail("--write-counters with --filter would leave every other benchmark out of the file")
+    }
+    // Read the file before counting: a path that is wrong should say so now.
+    var expected: CounterSet?
+    if let path = options.checkCountersPath {
+        do {
+            expected = try CounterSet(text: String(contentsOfFile: path, encoding: .utf8))
+        } catch let error as CounterSet.Malformed {
+            fail("\(path) is not a file of counts: \(error)")
+        } catch {
+            fail("could not read the counts in \(path): \(error.localizedDescription)")
+        }
+    }
+
+    let counted = CounterSet.take(from: selected, progress: progress)
+    if showsProgress { FileHandle.standardError.write(Data("\r\u{1B}[K".utf8)) }
+    guard !counted.entries.isEmpty else { fail("none of the benchmarks selected has anything counted") }
+
+    if options.printCounters { print(counted.text, terminator: "") }
+    if let path = options.writeCountersPath {
+        do {
+            try counted.text.write(toFile: path, atomically: true, encoding: .utf8)
+            print("\(counted.total) counts of \(counted.entries.count) benchmarks written to \(path)")
+        } catch {
+            fail("could not write \(path): \(error.localizedDescription)")
+        }
+    }
+    if let path = options.checkCountersPath, let expected {
+        let differences = counted.differences(from: expected, listsRemoved: options.filters.isEmpty)
+        guard differences.isEmpty else {
+            print("""
+                The scenarios no longer do the work recorded in \(path):
+
+                \(describe(differences))
+
+                These counts do not depend on the machine or the build, so the library does
+                different work than it did. If that is what the change is for, write the file
+                afresh and commit it with the change:
+
+                  swift run --package-path Benchmarks SwiftGOAPBenchmarks --write-counters \(path)
+                """)
+            exit(1)
+        }
+        print("\(counted.total) counts of \(counted.entries.count) benchmarks are as \(path) has them.")
+    }
+    if !options.smoke { exit(0) }
+}
+
 if options.smoke {
     for benchmark in selected { blackHole(benchmark.run(1)) }
+    if let problem = counterSelfTest() { fail("the code that compares counts is broken: \(problem)") }
     // The timing, saving and comparing code, which nothing above reaches.
     if let problem = selfTest(on: Array(registry.benchmarks.prefix(3)), inFreshProcess: inFreshProcess) {
         fail("the measuring code is broken: \(problem)")
