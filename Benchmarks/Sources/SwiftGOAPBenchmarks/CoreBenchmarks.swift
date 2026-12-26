@@ -49,12 +49,18 @@ private func hash<Value: Hashable>(of value: Value) -> Int {
 }
 
 @inline(never) @_semantics("optimize.sil.specialize.generic.never")
+private func searchHash<State: WorldState>(of state: State) -> UInt64 {
+    state.searchHash
+}
+
+@inline(never) @_semantics("optimize.sil.specialize.generic.never")
 private func equal<Value: Equatable>(_ value: Value, _ other: Value) -> Bool {
     value == other
 }
 
-/// The four things a search does to a state, and the two its table of
-/// visited states does, on both representations. Every iteration takes its
+/// The four things a search does to a state, what its table of the states
+/// reached asks of one — `searchHash` and `==` — and the `hashValue` any
+/// other table would, on both representations. Every iteration takes its
 /// inputs from tables of 1024 random states, conditions and effects over 16
 /// facts: nothing is a compile-time constant, so nothing is folded away, and
 /// the branch predictor sees no pattern.
@@ -173,7 +179,8 @@ func addPrimitiveBenchmarks(to registry: inout Registry) {
         return sum
     }
 
-    // What the search's dictionary and set of visited states pay per lookup.
+    // What a dictionary or a set keyed by the state pays per lookup: the
+    // sub-plan cache keyed by the whole state, and any table of your own.
     registry.add("state", "hash", variant: "Boolean") { n in
         var sum = 0
         for i in 0..<n { sum &+= hash(of: flatStates[i & mask]) }
@@ -188,6 +195,24 @@ func addPrimitiveBenchmarks(to registry: inout Registry) {
         var sum = 0
         for i in 0..<n { sum &+= hash(of: richStates[i & mask]) }
         return sum
+    }
+
+    // What the search's own table of the states it has reached pays, once
+    // for every state generated.
+    registry.add("state", "searchHash", variant: "Boolean") { n in
+        var sum: UInt64 = 0
+        for i in 0..<n { sum &+= searchHash(of: flatStates[i & mask]) }
+        return Int(truncatingIfNeeded: sum)
+    }
+    registry.add("state", "searchHash", variant: "Boolean, inlined") { n in
+        var sum: UInt64 = 0
+        for i in 0..<n { sum &+= flatStates[i & mask].searchHash }
+        return Int(truncatingIfNeeded: sum)
+    }
+    registry.add("state", "searchHash", variant: "Rich") { n in
+        var sum: UInt64 = 0
+        for i in 0..<n { sum &+= searchHash(of: richStates[i & mask]) }
+        return Int(truncatingIfNeeded: sum)
     }
 
     registry.add("state", "== (equal states)", variant: "Boolean") { n in

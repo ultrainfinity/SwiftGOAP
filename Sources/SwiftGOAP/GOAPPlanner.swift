@@ -48,7 +48,9 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         goal: State.Conditions,
         actions: [Action]
     ) -> GOAPPlan<Action>? where Action.State == State {
-        plan(from: start, goal: goal, actionsFor: { _ in actions })
+        runSearch(
+            from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: false
+        ).plan
     }
 
     /// Same as `plan(from:goal:actions:)`, but actions are generated per-state
@@ -57,7 +59,9 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// reachable room, or a long-lived agent might learn new actions over time.
     ///
     /// The closure is invoked on every node expansion. Keep it cheap; cache
-    /// inside the closure if your generation logic is expensive.
+    /// inside the closure if your generation logic is expensive. An array it
+    /// returns is kept until the search ends if any action in it led
+    /// somewhere new; the actions themselves are not copied.
     @inlinable
     public func plan<Action: GOAPAction>(
         from start: State,
@@ -73,19 +77,24 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// actions never became applicable. See `GOAPSearchReport`.
     ///
     /// Use it while building a domain, or when `plan` returns `nil` and you
-    /// need to know whether to raise `maxNodes` or fix the actions. `plan`
-    /// stays the call for the hot path: it finds the same plan and skips the
-    /// per-action bookkeeping.
+    /// need to know whether to raise `maxNodes` or fix the actions. It finds
+    /// the same plan as `plan` and, given the actions as an array, takes
+    /// about as long.
     @inlinable
     public func search<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
         actions: [Action]
     ) -> GOAPSearchReport<Action> where Action.State == State {
-        search(from: start, goal: goal, actionsFor: { _ in actions })
+        runSearch(from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: true)
     }
 
     /// Same as `search(from:goal:actions:)`, with actions generated per state.
+    ///
+    /// Actions from a closure can only be told apart by name, so this reads
+    /// and hashes the name of every action offered in every state expanded.
+    /// `plan(from:goal:actionsFor:)` does not; prefer it where the report is
+    /// not needed.
     @inlinable
     public func search<Action: GOAPAction>(
         from start: State,
@@ -119,16 +128,26 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// The A* search behind every `plan` and `search` overload.
     ///
     /// The counters and the closest-state bookkeeping cost a few integer
-    /// operations per generated state, so they are always on. Telling actions
-    /// apart by name is the expensive part: every action offered in every
-    /// expanded state has its name read and hashed, once to note that it was
-    /// offered and again when it applies. On the benchmark problems that makes
-    /// `search` cost about twice what `plan` does, so it happens only when
-    /// `trackingActions` is set.
+    /// operations per generated state, so they are always on. Noting which
+    /// actions ever applied happens only when `trackingActions` is set. For
+    /// a list that is the same in every state it is a flag an action. For
+    /// actions from a closure it is the expensive part: they can only be
+    /// told apart by name, so every action offered in every expanded state
+    /// has its name read and hashed, once to note that it was offered and
+    /// again when it applies.
+    ///
+    /// Every state reached gets a number, in the order reached, and
+    /// `GOAPSearchTable` finds a state's number: a successor is hashed once
+    /// and looked up once. What the search knows about a state is in its
+    /// node, and the frontier holds numbers, not states.
+    ///
+    /// `fixed` is the list of actions when it is the same in every state;
+    /// `actionsFor` is then not called.
     @inlinable
     func runSearch<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
+        fixed: [Action]? = nil,
         actionsFor: (State) -> [Action],
         trackingActions: Bool
     ) -> GOAPSearchReport<Action> where Action.State == State {
@@ -146,16 +165,20 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             )
         }
 
-        var gScore: [State: Int] = [start: 0]
-        var cameFrom: [State: (predecessor: State, action: Action)] = [:]
-        // Set of states already finalized via dequeue. A state can be reopened
-        // if a successor relaxation later finds a strictly cheaper path to it,
-        // which preserves correctness when the heuristic is inadmissible.
-        var closed: Set<State> = []
+        // Every state reached, under a number; the start is 0.
+        var table = GOAPSearchTable(start: start)
+        defer { table.deallocate() }
+        // The lists of actions nodes were offered. A node names the step
+        // that reached it by a list and a place in it, so an action is copied
+        // only into the plan. With `fixed` that is the one list there is.
+        // A closure's lists are kept as they come, one for each expansion
+        // that some node took a step from.
+        var lists: [[Action]] = []
 
         let startDistance = start.heuristicDistance(to: goal)
-        var frontier = PriorityQueue<State>()
-        frontier.enqueue(start, priority: startDistance)
+        var frontier = PriorityQueue<Int>()
+        frontier.heap.reserveCapacity(16)
+        frontier.enqueue(0, priority: startDistance)
 
         var expanded = 0
         var generated = 0
@@ -163,14 +186,20 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         var peakFrontier = 1
 
         // The reached state nearest the goal, for the report of a failed search.
-        var nearest = start
+        var nearest = 0
         var nearestDistance = startDistance
         var nearestCost = 0
 
-        // Action names in the order first met, and those that ever applied.
+        // Which actions ever applied, for `inapplicableActions`. A closure's
+        // actions can only be told apart by name: the names in the order
+        // first met, and those that applied. With `fixed` every expansion is
+        // offered the same list, so it is kept by place — one flag an action —
+        // and the names are read once, when the report is made.
         var offered: [String] = []
         var seen: Set<String> = []
         var applied: Set<String> = []
+        var appliedPlaces: [Bool] = []
+        if trackingActions, let fixed { appliedPlaces = Array(repeating: false, count: fixed.count) }
 
         func report(
             _ result: Result<GOAPPlan<Action>, GOAPSearchFailure>
@@ -182,8 +211,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 closest = plan
                 remaining = 0
             case .failure:
-                let (acts, states) = reconstruct(target: nearest, cameFrom: cameFrom)
-                closest = GOAPPlan(actions: acts, states: states)
+                closest = Self.path(to: nearest, nodes: table.nodes, fixed: fixed, lists: lists)
                 remaining = nearestDistance
             }
             return GOAPSearchReport(
@@ -191,44 +219,80 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 statistics: GOAPSearchStatistics(
                     expandedNodes: expanded,
                     generatedNodes: generated,
-                    reachedStates: gScore.count,
+                    reachedStates: table.count,
                     reopenedNodes: reopened,
                     peakFrontier: peakFrontier
                 ),
                 closest: closest,
                 remainingDistance: remaining,
-                inapplicableActions: offered.filter { !applied.contains($0) }
+                inapplicableActions: inapplicable()
             )
         }
 
-        while let current = frontier.dequeue() {
+        // The names of the actions offered that never applied, each once, in
+        // the order first offered.
+        func inapplicable() -> [String] {
+            guard trackingActions, let fixed else { return offered.filter { !applied.contains($0) } }
+            // Nothing was offered if nothing was expanded.
+            guard expanded > 0 else { return [] }
+            var appliedNames: Set<String> = []
+            for place in fixed.indices where appliedPlaces[place] { appliedNames.insert(fixed[place].name) }
+            var listed: Set<String> = []
+            var names: [String] = []
+            for action in fixed {
+                let name = action.name
+                if listed.insert(name).inserted && !appliedNames.contains(name) { names.append(name) }
+            }
+            return names
+        }
+
+        while let index = frontier.dequeue() {
             // Stale frontier entries get skipped here — we already finalized
             // this state (or a strictly cheaper path to it) on a prior dequeue.
-            if closed.contains(current) { continue }
-            closed.insert(current)
+            if table.nodes[index].isClosed { continue }
+            table.nodes[index].isClosed = true
 
+            let current = table.nodes[index].state
             if current.satisfies(goal) {
-                let (acts, states) = reconstruct(target: current, cameFrom: cameFrom)
-                return report(.success(GOAPPlan(actions: acts, states: states)))
+                return report(.success(Self.path(to: index, nodes: table.nodes, fixed: fixed, lists: lists)))
             }
 
             if expanded >= maxNodes { return report(.failure(.nodeLimitReached)) }
             expanded += 1
 
-            let currentG = gScore[current] ?? .max
+            let currentG = table.nodes[index].cost
+            let parent = UInt32(truncatingIfNeeded: index)
+            let actions: [Action]
+            let list: UInt32
+            if let fixed {
+                actions = fixed
+                list = 0
+            } else {
+                actions = actionsFor(current)
+                list = UInt32(lists.count)
+                lists.append(actions)
+            }
+            // Whether a node has taken a step from this list.
+            var taken = false
 
-            for action in actionsFor(current) {
-                let applies = current.satisfies(action.preconditions)
+            // By place, not `for action in actions`: that would copy every
+            // action offered, and most are turned away on their preconditions.
+            for position in actions.indices {
+                let applies = current.satisfies(actions[position].preconditions)
                 if trackingActions {
-                    let name = action.name
-                    if seen.insert(name).inserted { offered.append(name) }
-                    if applies { applied.insert(name) }
+                    if fixed != nil {
+                        if applies { appliedPlaces[position] = true }
+                    } else {
+                        let name = actions[position].name
+                        if seen.insert(name).inserted { offered.append(name) }
+                        if applies { applied.insert(name) }
+                    }
                 }
                 guard applies else { continue }
-                let stepCost = action.cost(in: current)
+                let stepCost = actions[position].cost(in: current)
                 // Two integer compares on the way through; the message is
                 // only built when a cost is actually out of bounds.
-                if stepCost < 0 || stepCost < action.minimumCost {
+                if stepCost < 0 || stepCost < actions[position].minimumCost {
                     // A negative cost breaks the search itself, so it stops
                     // the program in release builds too. A cost below the
                     // declared bound does not: the search stays sound with
@@ -241,31 +305,67 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                     // a call here in place of the bare trap, even one taking
                     // no arguments, made a search 2–5% slower for everyone.
                     if stepCost < 0 || trapsOnCostBelowMinimum {
-                        preconditionFailure(Self.costViolation(of: action, cost: stepCost) ?? "")
+                        preconditionFailure(Self.costViolation(of: actions[position], cost: stepCost) ?? "")
                     }
                 }
 
-                let next = current.applying(action.effects)
+                let next = current.applying(actions[position].effects)
                 let tentativeG = currentG + stepCost
 
-                if tentativeG < (gScore[next] ?? .max) {
-                    gScore[next] = tentativeG
-                    cameFrom[next] = (current, action)
+                // The one hash and the one probe this successor costs.
+                let tag = GOAPSearchTable<State>.tag(of: next)
+                let found = table.find(next, tag: tag)
+                let reached: Int
+                let distance: Int
+                if found < 0 {
+                    // `Int.max` is the cost of a state not reached at all, so
+                    // a path that costs that much does not reach one either.
+                    if tentativeG == .max { continue }
+                    reached = table.count
+                    distance = next.heuristicDistance(to: goal)
+                    // The last use of `next`: the state moves into its node.
+                    table.append(
+                        GOAPSearchNode(
+                            state: next, cost: tentativeG, parent: parent, list: list, action: UInt32(position)
+                        ),
+                        tag: tag,
+                        slot: -1 - found
+                    )
+                } else if tentativeG < table.nodes[found].cost {
+                    reached = found
+                    distance = next.heuristicDistance(to: goal)
+                    // The state as this path makes it. It equals the one held,
+                    // but a state type's `==` may leave something out, and the
+                    // plan should show what its own steps produce.
+                    table.nodes[found].state = next
+                    table.nodes[found].cost = tentativeG
+                    table.nodes[found].parent = parent
+                    table.nodes[found].list = list
+                    table.nodes[found].action = UInt32(position)
                     // Reopen if we previously closed this state at a worse g.
-                    if closed.remove(next) != nil { reopened += 1 }
-                    let distance = next.heuristicDistance(to: goal)
-                    frontier.enqueue(next, priority: tentativeG + distance)
-
-                    generated += 1
-                    if frontier.count > peakFrontier { peakFrontier = frontier.count }
-                    if distance < nearestDistance
-                        || (distance == nearestDistance && tentativeG < nearestCost) {
-                        nearest = next
-                        nearestDistance = distance
-                        nearestCost = tentativeG
+                    if table.nodes[found].isClosed {
+                        table.nodes[found].isClosed = false
+                        reopened += 1
                     }
+                } else {
+                    continue
+                }
+
+                taken = true
+                frontier.enqueue(reached, priority: tentativeG + distance)
+
+                generated += 1
+                if frontier.count > peakFrontier { peakFrontier = frontier.count }
+                if distance < nearestDistance
+                    || (distance == nearestDistance && tentativeG < nearestCost) {
+                    nearest = reached
+                    nearestDistance = distance
+                    nearestCost = tentativeG
                 }
             }
+
+            // Nothing refers to a list no step was taken from.
+            if fixed == nil && !taken { lists.removeLast() }
         }
 
         return report(.failure(.unreachable))
@@ -792,20 +892,40 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         return nil
     }
 
+    /// The plan that leads from the start of a search to the state numbered
+    /// `target`: the actions along the cheapest path found, and every state
+    /// on the way. `fixed` and `lists` are the search's: where a node's
+    /// action is looked up.
     @inlinable
-    func reconstruct<Action: GOAPAction>(
-        target: State,
-        cameFrom: [State: (predecessor: State, action: Action)]
-    ) -> (actions: [Action], states: [State]) where Action.State == State {
-        var actions: [Action] = []
-        var states: [State] = [target]
+    static func path<Action: GOAPAction>(
+        to target: Int,
+        nodes: UnsafeMutablePointer<GOAPSearchNode<State>>,
+        fixed: [Action]?,
+        lists: [[Action]]
+    ) -> GOAPPlan<Action> where Action.State == State {
+        var length = 0
         var node = target
-        while let prev = cameFrom[node] {
-            actions.append(prev.action)
-            states.append(prev.predecessor)
-            node = prev.predecessor
+        while node != 0 {
+            length += 1
+            node = Int(nodes[node].parent)
         }
-        return (actions.reversed(), states.reversed())
+
+        // Collected from the goal back to the start, then turned round.
+        var actions: [Action] = []
+        var states: [State] = []
+        actions.reserveCapacity(length)
+        states.reserveCapacity(length + 1)
+        states.append(nodes[target].state)
+        node = target
+        while node != 0 {
+            let place = Int(nodes[node].action)
+            actions.append(fixed?[place] ?? lists[Int(nodes[node].list)][place])
+            node = Int(nodes[node].parent)
+            states.append(nodes[node].state)
+        }
+        actions.reverse()
+        states.reverse()
+        return GOAPPlan(actions: actions, states: states)
     }
 }
 

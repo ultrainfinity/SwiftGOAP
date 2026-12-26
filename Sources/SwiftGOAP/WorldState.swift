@@ -26,6 +26,30 @@ public protocol WorldState: Hashable, Sendable {
     /// state that satisfies `conditions`. Must never overestimate, or A* will
     /// no longer be guaranteed optimal.
     func heuristicDistance(to conditions: Conditions) -> Int
+
+    /// A hash of the whole state, for the table a search keeps of the states
+    /// it has reached. Equal states must give equal values; different states
+    /// should give different ones as often as 64 bits allow.
+    ///
+    /// There is nothing to do to conform: the default is `hashValue`. Give
+    /// your own when the state can mix its words more cheaply than `Hasher`
+    /// does. A search hashes every state it generates, and for states as
+    /// small as the two this package provides that one call to `Hasher` cost
+    /// more than checking the preconditions, applying the effects and
+    /// measuring the distance put together; both give their own.
+    ///
+    /// The value need not be well spread — the planner multiplies it out
+    /// before use — but two states that differ should differ in it, whichever
+    /// facts they differ in. It may be the same from one run of the program
+    /// to the next, which `hashValue` is not. That makes collisions something
+    /// an adversary who chooses the states could arrange; if yours come from
+    /// one, keep the default.
+    var searchHash: UInt64 { get }
+}
+
+extension WorldState {
+    @inlinable
+    public var searchHash: UInt64 { UInt64(truncatingIfNeeded: hashValue) }
 }
 
 /// A world state that can turn an action's effects into goal conditions.

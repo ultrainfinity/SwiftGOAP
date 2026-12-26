@@ -415,6 +415,17 @@ public struct RichWorldState<Fact: RichFact>: PinnableWorldState, Sendable {
         hasher.combine(truth0)
         if storage.buffer != nil { hasher.combine(storage.hash) }
     }
+
+    /// The two words every state has, multiplied together as
+    /// `BooleanWorldState` multiplies its two, and the hash the storage keeps
+    /// of the rest. Nothing is walked: the cost does not depend on how many
+    /// facts the state has.
+    @inlinable
+    public var searchHash: UInt64 {
+        let product = (known0 ^ 0xC2B2_AE3D_27D4_EB4F).multipliedFullWidth(by: truth0 ^ 0x1656_67B1_9E37_79F9)
+        let planes = product.high ^ product.low ^ known0 ^ (truth0 << 32 | truth0 >> 32)
+        return storage.buffer == nil ? planes : planes ^ storage.hash
+    }
 }
 
 // MARK: - Part of a state
