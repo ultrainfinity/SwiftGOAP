@@ -120,7 +120,7 @@ if update.status == .stuck {
 }
 ```
 
-The ``GOAPSearchReport`` tells an unreachable goal from a search cut short by `maxNodes`, shows how near the actions get, and lists the actions that never applied. Under `.priority` a goal below the one the agent settled on is never searched, so it is not listed. `print(agent)` gives a one-line account of what the agent is doing, and `print(update)` one of what an update decided.
+The ``GOAPSearchReport`` tells an unreachable goal from a search cut short by `maxNodes`, shows how near the actions get, and lists the actions that never applied. For a goal that the facts rule out — nothing among the actions could ever bring it about — an agent planning over a list of actions makes no search at all, and the report says so with nothing expanded; `GOAPPlanner.search`, which always searches, gives the full account of such a goal when you want it. Under `.priority` a goal below the one the agent settled on is never searched, so it is not listed. `print(agent)` gives a one-line account of what the agent is doing, and `print(update)` one of what an update decided.
 
 ## Names
 

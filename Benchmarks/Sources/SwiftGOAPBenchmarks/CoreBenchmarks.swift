@@ -252,17 +252,26 @@ private func searchCounts<Action: GOAPAction>(_ problem: Problem<Action>, _ plan
 /// plan of the length the benchmark's name promises and get there by
 /// expanding the same number of nodes — the same search, on two kinds of
 /// state.
+/// Whether a planner as it comes turns `problem`'s goal away without a
+/// search: the facts, taken one by one, could never come to what it asks.
+private func isRuledOut<Action: GOAPAction>(_ problem: Problem<Action>) -> Bool {
+    guard !problem.start.satisfies(problem.goal),
+          let reachability = problem.start.reachability(with: problem.actions) else { return false }
+    return !Action.State.mayHold(problem.goal, in: reachability)
+}
+
 private func addPair<Facts: Flags>(
     _ name: String,
     _ problem: FactProblem,
     as facts: Facts.Type,
     expecting length: Int,
+    checksReachability: Bool = true,
     to registry: inout Registry
 ) {
     let flat = problem.flat
     let rich = problem.rich(facts)
-    let flatPlanner = GOAPPlanner<BooleanWorldState>()
-    let richPlanner = GOAPPlanner<RichWorldState<Facts>>()
+    let flatPlanner = GOAPPlanner<BooleanWorldState>(checksReachability: checksReachability)
+    let richPlanner = GOAPPlanner<RichWorldState<Facts>>(checksReachability: checksReachability)
 
     registry.add("planning", name, variant: "Boolean", unit: "plan", expansions: { expansions(flat, flatPlanner) },
                  counters: { searchCounts(flat, flatPlanner) }, check: {
@@ -322,7 +331,38 @@ func addPlanningBenchmarks(to registry: inout Registry) {
     addWide(Flags100.self, to: &registry)
     addWide(Flags200.self, to: &registry)
     // No plan: every one of the 1024 reachable states is expanded.
-    addPair("no plan (1024 states searched)", Domains.exhaustive, as: Flags11.self, expecting: -1, to: &registry)
+    // A goal nothing delivers, twice. With the planner's check of what the
+    // facts could come to hold switched off, `plan` has to visit every state
+    // to say so. As a planner comes, it says so without searching.
+    addPair(
+        "no plan (1024 states searched)", Domains.exhaustive, as: Flags11.self, expecting: -1,
+        checksReachability: false, to: &registry
+    )
+    let unreachable = Domains.exhaustive.flat
+    let unreachableRich = Domains.exhaustive.rich(Flags11.self)
+    let checkingPlanner = GOAPPlanner<BooleanWorldState>()
+    let richFlagsPlanner = GOAPPlanner<RichWorldState<Flags11>>()
+    registry.add("planning", "no plan (ruled out, nothing searched)", variant: "Boolean", unit: "plan",
+                 counters: { [Count("ruledOut", isRuledOut(unreachable) ? 1 : 0)] }, check: {
+        if !isRuledOut(unreachable) { return "the goal is not ruled out beforehand" }
+        return checkingPlanner.plan(from: unreachable.start, goal: unreachable.goal, actions: unreachable.actions) == nil
+            ? nil : "found a plan"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= planLength(unreachable, checkingPlanner) }
+        return sum
+    }
+    registry.add("planning", "no plan (ruled out, nothing searched)", variant: "Rich", unit: "plan",
+                 counters: { [Count("ruledOut", isRuledOut(unreachableRich) ? 1 : 0)] }, check: {
+        if !isRuledOut(unreachableRich) { return "the goal is not ruled out beforehand" }
+        return richFlagsPlanner.plan(
+            from: unreachableRich.start, goal: unreachableRich.goal, actions: unreachableRich.actions
+        ) == nil ? nil : "found a plan"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= planLength(unreachableRich, richFlagsPlanner) }
+        return sum
+    }
     // A plan of some length through a wide world: see `Domains.outpost`.
     addPair("outpost (40 facts, 72 actions)", Domains.outpost, as: Flags40.self, expecting: Domains.outpostPlanLength, to: &registry)
 
@@ -375,6 +415,9 @@ func addPlanningBenchmarks(to registry: inout Registry) {
     let richProblems = problems.map { $0.rich(Flags14.self) }
     let flatPlanner = GOAPPlanner<BooleanWorldState>(maxNodes: 20_000)
     let richSetPlanner = GOAPPlanner<RichWorldState<Flags14>>(maxNodes: 20_000)
+    // The same set with every search made: most of these goals are ones
+    // the facts rule out, and a planner as it comes does not search for them.
+    let searchingPlanner = GOAPPlanner<BooleanWorldState>(maxNodes: 20_000, checksReachability: false)
 
     struct Outcome: Equatable {
         var plans = 0
@@ -404,10 +447,29 @@ func addPlanningBenchmarks(to registry: inout Registry) {
         return steps
     }
 
+    /// What `plan` does over the set: the searches it makes, counted, and
+    /// how many goals it turns away without one. `search` is what counts a
+    /// search, and always searches, so it is asked only where `plan` would.
     func tally<Action: GOAPAction>(_ set: [Problem<Action>], _ planner: GOAPPlanner<Action.State>) -> [Count] {
         var tally = SearchTally()
-        for problem in set { tally.add(planner.search(from: problem.start, goal: problem.goal, actions: problem.actions)) }
-        return tally.counts
+        var ruledOut = 0
+        for problem in set {
+            if planner.checksReachability && isRuledOut(problem) {
+                ruledOut += 1
+            } else {
+                tally.add(planner.search(from: problem.start, goal: problem.goal, actions: problem.actions))
+            }
+        }
+        return tally.counts + [Count("ruledOut", ruledOut)]
+    }
+    /// The nodes `plan` expands over the set.
+    func planned<Action: GOAPAction>(_ set: [Problem<Action>], _ planner: GOAPPlanner<Action.State>) -> Int {
+        var expanded = 0
+        for problem in set where !(planner.checksReachability && isRuledOut(problem)) {
+            expanded += planner.search(from: problem.start, goal: problem.goal, actions: problem.actions)
+                .statistics.expandedNodes
+        }
+        return expanded
     }
 
     // The two representations must agree on every problem, or they are not
@@ -418,24 +480,40 @@ func addPlanningBenchmarks(to registry: inout Registry) {
         if flat.plans == 0 || flat.plans == flatProblems.count { return "the set should mix solvable and unsolvable problems" }
         if flat.gaveUp > 0 { return "\(flat.gaveUp) searches ran into the node limit" }
         if flat.steps != steps(flatProblems, flatPlanner) { return "search and plan disagree" }
+        // Searching for every goal finds the same plans, and has more to do.
+        if steps(flatProblems, searchingPlanner) != flat.steps { return "the check beforehand changed a plan" }
+        if planned(flatProblems, flatPlanner) >= planned(flatProblems, searchingPlanner) {
+            return "no goal in the set is ruled out beforehand"
+        }
+        if planned(flatProblems, flatPlanner) != planned(richProblems, richSetPlanner) {
+            return "the two representations rule out different goals"
+        }
         return flat == rich ? nil : "Boolean found \(flat), Rich found \(rich)"
     }
 
     registry.add("problem sets", setName, variant: "plan, Boolean", unit: "set",
-                 expansions: { outcome(flatProblems, flatPlanner).expanded },
+                 expansions: { planned(flatProblems, flatPlanner) },
                  counters: { tally(flatProblems, flatPlanner) }, check: agree) { n in
         var sum = 0
         for _ in 0..<n { sum &+= steps(flatProblems, flatPlanner) }
         return sum
     }
     registry.add("problem sets", setName, variant: "plan, Rich", unit: "set",
-                 expansions: { outcome(richProblems, richSetPlanner).expanded },
+                 expansions: { planned(richProblems, richSetPlanner) },
                  counters: { tally(richProblems, richSetPlanner) }) { n in
         var sum = 0
         for _ in 0..<n { sum &+= steps(richProblems, richSetPlanner) }
         return sum
     }
-    // What the report of `search` costs over `plan`, on the same work.
+    registry.add("problem sets", setName, variant: "plan, Boolean, every search made", unit: "set",
+                 expansions: { planned(flatProblems, searchingPlanner) },
+                 counters: { tally(flatProblems, searchingPlanner) }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= steps(flatProblems, searchingPlanner) }
+        return sum
+    }
+    // What the report of `search` costs over a `plan` that searches every
+    // time: `search` always does.
     registry.add("problem sets", setName, variant: "search, Boolean", unit: "set",
                  expansions: { outcome(flatProblems, flatPlanner).expanded }) { n in
         var sum = 0
@@ -499,12 +577,15 @@ func addSelectionBenchmarks(to registry: inout Registry) {
     }
     /// How many searches choosing among `goals` takes.
     func searches(_ goals: [GOAPGoal<BooleanWorldState>], _ strategy: GoalSelectionStrategy) -> Int {
+        // Counted by how often preconditions are read, so on a planner that
+        // reads them for nothing but searching.
+        let counting = GOAPPlanner<BooleanWorldState>(checksReachability: false)
         let tally = Probe.Tally()
         let probes = actions.map { Probe(base: $0, tally: tally) }
-        _ = planner.plan(from: start, goal: goals[0].conditions, actions: probes)
+        _ = counting.plan(from: start, goal: goals[0].conditions, actions: probes)
         let one = tally.reads
         tally.reads = 0
-        _ = planner.plan(from: start, goals: goals, actions: probes, selectingBy: strategy)
+        _ = counting.plan(from: start, goals: goals, actions: probes, selectingBy: strategy)
         return one > 0 && tally.reads % one == 0 ? tally.reads / one : -1
     }
     func holds(

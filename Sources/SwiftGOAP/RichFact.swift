@@ -117,6 +117,12 @@ public struct RichSchema<Fact: RichFact>: Sendable {
     @usableFromInline let restCount: Int
     /// Strings a state holds.
     @usableFromInline let textCount: Int
+    /// Where the value words begin in the state's array, after the planes.
+    @usableFromInline let slotBase: Int
+    /// How many of the facts are boolean. They come first in dense order.
+    @usableFromInline let boolCount: Int
+    /// The numeric and text facts, in the order of their value words.
+    @usableFromInline let valuePlaces: [Place]
     /// What a state with nothing known refers to: storage of `restCount`
     /// zeros and as many empty strings as there are text facts, shared by
     /// every such state until it is written to. Empty where the two words a
@@ -164,6 +170,9 @@ public struct RichSchema<Fact: RichFact>: Sendable {
 
         self.places = places.map { $0! }
         self.ordered = ordered
+        self.slotBase = slotBase
+        self.boolCount = all.filter { $0.kind == .bool }.count
+        self.valuePlaces = ordered.filter { $0.kind != .bool }.map { places[$0.factIndex]! }
         self.restCount = slotBase + slots
         self.textCount = texts
         var hash: UInt64 = 0

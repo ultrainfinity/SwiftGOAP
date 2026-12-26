@@ -193,6 +193,13 @@ public struct GOAPGoalFailure<Action: GOAPAction>: Sendable {
     public let goal: String
     /// The search that failed — see its `failure`, `closest` and
     /// `inapplicableActions`.
+    ///
+    /// An agent planning over a list of actions does not search for a goal
+    /// the facts rule out (see `GOAPPlanner.checksReachability`). The report
+    /// is then made without a search: `.unreachable`, nothing expanded, the
+    /// start as `closest`, and as `inapplicableActions` the actions that
+    /// could apply nowhere. For how near the actions get to such a goal, ask
+    /// `GOAPPlanner.search`, which always searches.
     public let report: GOAPSearchReport<Action>
     /// The agent time of that search.
     public let time: Int

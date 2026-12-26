@@ -56,7 +56,7 @@ How well this works was measured on the machine the suite was developed on (an A
 
 ## Does the library still do the same work?
 
-A timing needs a quiet machine of your own, and a shared CI runner is neither. What a search *does* needs no such thing. How many nodes it expands, how often the sub-plan cache answers, how many times an agent searches: these come out the same on every machine, in a debug build and a release one, with a fixed hash seed or a random one. `Benchmarks/counters.txt` records them for 53 of the 80 benchmarks, 309 counts in all, and CI compares every pull request with it on macOS and on Linux.
+A timing needs a quiet machine of your own, and a shared CI runner is neither. What a search *does* needs no such thing. How many nodes it expands, how often the sub-plan cache answers, how many times an agent searches: these come out the same on every machine, in a debug build and a release one, with a fixed hash seed or a random one. `Benchmarks/counters.txt` records them for 56 of the 83 benchmarks, 323 counts in all, and CI compares every pull request with it on macOS and on Linux.
 
 ```bash
 swift run --package-path Benchmarks SwiftGOAPBenchmarks --check-counters Benchmarks/counters.txt   # exit status 1 if any count differs
@@ -71,7 +71,7 @@ The check wants every count equal. One that went down fails it as one that went 
 | Group | What is counted |
 |---|---|
 | `planning`, `generated actions` | For the one search: the plan's steps and cost (-1 where there is none), nodes expanded and generated, states reached and reopened, and the most the frontier held. |
-| `problem sets` | The same, added up over the 20 problems, with how many had a plan, had none, and ran into the node limit. |
+| `problem sets` | The same, added up over the searches `plan` makes for the 20 problems, with how many had a plan, had none, and ran into the node limit — and how many goals were ruled out beforehand and not searched for. |
 | `goals` | The priority of the goal chosen, and how many searches choosing took. |
 | `hierarchy` | Over each of the 128 situations once: plans found and not found, their steps and their cost. For the top level alone, the counts of its searches. |
 | `sub-plan cache` | Over the first 2000 members of the crowd (6000 for the cache keyed by the whole state, so that it fills and evicts): the plans, and the cache's hits, negative hits, misses, rejections and evictions. |
@@ -158,7 +158,7 @@ The suite does not pin the process to a core or control frequency scaling. Four 
 | `harness` | What does the loop around a one-operation benchmark cost by itself? |
 | `state` | `satisfies`, `applying`, `heuristicDistance`, `hashValue`, `searchHash` and `==`, for both representations, through the protocol and inlined. |
 | `planning` | One `plan` call: a three-step combat plan; chains of 5, 10 and 20 steps; a one-step plan among 10, 30 and 100 actions, and among 30 in states of 64, 100 and 200 facts; a goal that cannot be reached; an eight-step plan among 72 actions over 40 facts; a trader's errand over 30 flags and 6 numbers with a cost read from the state; a numeric crafting problem. |
-| `problem sets` | 20 random problems with branching searches, some solvable and some not; `plan` on both representations and `search` against `plan`. |
+| `problem sets` | 20 random problems with branching searches, some solvable and some not; `plan` on both representations, `plan` with every search made, and `search` against that. Seventeen of the twenty goals are ones the facts rule out, which `plan` turns away without a search. |
 | `goals` | Choosing among 8 goals by priority and by utility, where utility needs one search and where it needs eight. |
 | `generated actions` | `actions:` against `actionsFor:`, and on a `RichWorldState` actions given once against actions built for every state. |
 | `hierarchy` | Expanding a task set with two nested sub-planners, a quarter of whose first plans cannot be expanded: without recovery, with it, with the sub-planner's cost taken from its expansion (`withExpandedCost`), and the top level alone. |

@@ -14,6 +14,10 @@ public protocol WorldState: Hashable, Sendable {
     associatedtype Conditions: Sendable
     /// A description of how an action changes a state.
     associatedtype Effects: Sendable
+    /// What `reachability(with:)` works out: for each fact, everything it
+    /// could come to hold. `Never` for a state type that works out nothing,
+    /// which is the default.
+    associatedtype Reachability: Sendable = Never
 
     /// Whether this state satisfies every fact described by `conditions`.
     func satisfies(_ conditions: Conditions) -> Bool
@@ -45,6 +49,39 @@ public protocol WorldState: Hashable, Sendable {
     /// an adversary who chooses the states could arrange; if yours come from
     /// one, keep the default.
     var searchHash: UInt64 { get }
+
+    /// Everything the facts of this state could come to hold through
+    /// `actions`, taken generously: each fact by itself, an effect adding to
+    /// what its fact can be and nothing ever taking a possibility away. Every
+    /// state the actions really reach lies within it; many states within it
+    /// are never reached. `nil` when the state type works nothing out.
+    ///
+    /// `GOAPPlanner.plan` asks this once before a search over a fixed list
+    /// of actions, and does not search for a goal that cannot hold even
+    /// within it: no order of the actions could bring it about. The answer
+    /// has to err on one side only. Leaving a possibility out makes `plan`
+    /// return `nil` for a goal that has a plan; letting too much in only
+    /// costs the searches it would have saved.
+    ///
+    /// There is nothing to do to conform: the default works nothing out, and
+    /// every search runs as it always did. The two states this package
+    /// provides give their own.
+    func reachability<Action: GOAPAction>(with actions: [Action]) -> Reachability? where Action.State == Self
+
+    /// Whether `conditions` could all hold of some state within
+    /// `reachability`. `false` is a promise that they hold of none, and so
+    /// of no state the actions reach; `true` promises nothing.
+    static func mayHold(_ conditions: Conditions, in reachability: Reachability) -> Bool
+}
+
+extension WorldState where Reachability == Never {
+    @inlinable
+    public func reachability<Action: GOAPAction>(with actions: [Action]) -> Never? where Action.State == Self {
+        nil
+    }
+
+    @inlinable
+    public static func mayHold(_ conditions: Conditions, in reachability: Never) -> Bool {}
 }
 
 extension WorldState {

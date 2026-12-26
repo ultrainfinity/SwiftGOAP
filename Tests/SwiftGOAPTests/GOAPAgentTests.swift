@@ -608,9 +608,74 @@ final class GOAPAgentTests: XCTestCase {
         XCTAssertEqual(failure.goal, "kill")
         XCTAssertEqual(failure.time, 1)
         XCTAssertEqual(failure.report.failure, .unreachable)
-        XCTAssertEqual(failure.report.statistics.expandedNodes, 3)
+        // Nothing among the actions kills, so the planner did not search.
+        XCTAssertEqual(failure.report.statistics.expandedNodes, 0)
         XCTAssertEqual(agent.diagnostics.lastSearch?.failure, .unreachable)
+        XCTAssertEqual(agent.diagnostics.searchCount, 1)
         XCTAssertEqual(agent.description, "stuck: no plan for kill")
+    }
+
+    func testStuckAgentWhosePlannerSearchesAnywayReportsTheSearch() {
+        var agent = Agent(goals: [kill], actions: [pickup, load], planner: GOAPPlanner(checksReachability: false))
+        agent.update(observing: world())
+
+        let failure = agent.diagnostics.unplannableGoals[0]
+        XCTAssertEqual(failure.report.failure, .unreachable)
+        XCTAssertEqual(failure.report.statistics.expandedNodes, 3)
+        XCTAssertEqual(failure.report.statistics.reachedStates, 3)
+        XCTAssertEqual(agent.description, "stuck: no plan for kill")
+    }
+
+    func testReplacingAListOfActionsWithAClosureLeavesNothingOfTheList() {
+        // With the list the goal has a plan; the closure offers no way to shoot.
+        var agent = Agent(goals: [kill], actions: [pickup, load, shoot])
+        XCTAssertEqual(agent.update(observing: world()).current?.name, "pickupGun")
+
+        let fewer = [pickup, load]
+        agent.setActions(generatedBy: { _ in fewer })
+        XCTAssertEqual(agent.update(observing: world()).status, .stuck)
+        // A closure's actions are only known state by state: this was a search.
+        XCTAssertEqual(agent.diagnostics.lastSearch?.statistics.expandedNodes, 3)
+
+        // And back to a list, which is gone through beforehand.
+        agent.setActions(fewer)
+        XCTAssertEqual(agent.update(observing: world()).status, .stuck)
+        XCTAssertEqual(agent.diagnostics.lastSearch?.statistics.expandedNodes, 0)
+        agent.setActions([pickup, load, shoot])
+        XCTAssertEqual(agent.update(observing: world()).current?.name, "pickupGun")
+    }
+
+    /// An agent given its actions as a list hands the planner the list; one
+    /// given a closure hands it the closure. What they decide is the same.
+    func testAnAgentDecidesTheSameWhetherItsActionsAreAListOrAClosure() {
+        let actions = [pickup, load, shoot]
+        let planner = GOAPPlanner<BooleanWorldState>(checksReachability: false)
+        var listed = Agent(goals: [kill], actions: actions, planner: planner)
+        var generated = Agent(goals: [kill], actionsFor: { _ in actions }, planner: planner)
+
+        var state = world()
+        for _ in 0..<8 {
+            let one = listed.update(observing: state)
+            let other = generated.update(observing: state)
+            XCTAssertEqual(one.current?.name, other.current?.name)
+            XCTAssertEqual(one.status, other.status)
+            XCTAssertEqual(one.search, other.search)
+            XCTAssertEqual(
+                listed.diagnostics.lastSearch?.statistics, generated.diagnostics.lastSearch?.statistics
+            )
+            XCTAssertEqual(
+                listed.diagnostics.lastSearch?.inapplicableActions, generated.diagnostics.lastSearch?.inapplicableActions
+            )
+            if let action = one.current { state = state.applying(action.effects) }
+        }
+        XCTAssertEqual(listed.status, .idle)
+
+        // Replacing the list keeps it a list; a ban leaves the banned action out of it.
+        let fewer = [pickup, load]
+        listed.setActions(fewer)
+        generated.setActions(generatedBy: { _ in fewer })
+        XCTAssertEqual(listed.update(observing: world()).status, generated.update(observing: world()).status)
+        XCTAssertEqual(listed.diagnostics.lastSearch?.statistics, generated.diagnostics.lastSearch?.statistics)
     }
 
     func testUnreachableGoalIsTriedAgainWhenTheWorldChanges() {

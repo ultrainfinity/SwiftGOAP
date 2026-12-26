@@ -188,6 +188,12 @@ planning/no plan (1024 states searched)/Rich
   reopenedNodes 0
   peakFrontier 345
 
+planning/no plan (ruled out, nothing searched)/Boolean
+  ruledOut 1
+
+planning/no plan (ruled out, nothing searched)/Rich
+  ruledOut 1
+
 planning/outpost (40 facts, 72 actions)/Boolean
   steps 8
   cost 8
@@ -226,16 +232,29 @@ planning/trade (30 flags and 6 numbers, cost read from the state)/Rich
 
 problem sets/20 problems/plan, Boolean
   plans 2
-  unreachable 18
+  unreachable 1
   gaveUp 0
   steps 9
   cost 21
-  expandedNodes 6445
-  generatedNodes 7335
-  reachedStates 6920
-  reopenedNodes 1
+  expandedNodes 790
+  generatedNodes 1286
+  reachedStates 1266
+  reopenedNodes 0
+  ruledOut 17
 
 problem sets/20 problems/plan, Rich
+  plans 2
+  unreachable 1
+  gaveUp 0
+  steps 9
+  cost 21
+  expandedNodes 790
+  generatedNodes 1286
+  reachedStates 1266
+  reopenedNodes 0
+  ruledOut 17
+
+problem sets/20 problems/plan, Boolean, every search made
   plans 2
   unreachable 18
   gaveUp 0
@@ -245,6 +264,7 @@ problem sets/20 problems/plan, Rich
   generatedNodes 7335
   reachedStates 6920
   reopenedNodes 1
+  ruledOut 0
 
 goals/choose a goal/.priority
   chosenPriority 100
