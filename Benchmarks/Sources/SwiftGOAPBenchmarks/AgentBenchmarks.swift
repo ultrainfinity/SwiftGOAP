@@ -34,14 +34,27 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
         return stranded * 4 == members.count ? nil : "\(stranded) of \(members.count) members cannot engage"
     }
 
-    registry.add("hierarchy", "expand the whole tree", variant: "recovery: .none", unit: "plan", check: recoveryMatters) { n in
+    // Counted over every situation once: the plans the timed loop goes round.
+    func tally(_ tasks: [GOAPTask<Flat>], recovery: GOAPHierarchyRecovery) -> () -> [Count] {
+        {
+            var tally = HierarchyTally()
+            for member in members {
+                tally.add(planner.planHierarchically(from: member, goal: goal, tasks: tasks, recovery: recovery))
+            }
+            return tally.counts
+        }
+    }
+
+    registry.add("hierarchy", "expand the whole tree", variant: "recovery: .none", unit: "plan",
+                 counters: tally(tasks, recovery: .none), check: recoveryMatters) { n in
         var sum = 0
         for i in 0..<n {
             sum &+= length(planner.planHierarchically(from: members[i & mask], goal: goal, tasks: tasks))
         }
         return sum
     }
-    registry.add("hierarchy", "expand the whole tree", variant: "recovery: .replan(3)", unit: "plan") { n in
+    registry.add("hierarchy", "expand the whole tree", variant: "recovery: .replan(3)", unit: "plan",
+                 counters: tally(tasks, recovery: recovering)) { n in
         var sum = 0
         for i in 0..<n {
             sum &+= length(planner.planHierarchically(from: members[i & mask], goal: goal, tasks: tasks, recovery: recovering))
@@ -58,7 +71,8 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
         }
         return task
     }
-    registry.add("hierarchy", "expand the whole tree", variant: "recovery: .replan(3), costs from expansion", unit: "plan", check: {
+    registry.add("hierarchy", "expand the whole tree", variant: "recovery: .replan(3), costs from expansion", unit: "plan",
+                 counters: tally(costed, recovery: recovering), check: {
         for member in members {
             let plain = planner.planHierarchically(from: member, goal: goal, tasks: tasks, recovery: recovering)
             let priced = planner.planHierarchically(from: member, goal: goal, tasks: costed, recovery: recovering)
@@ -79,7 +93,11 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
 
     // The top level alone, with "engage" as one opaque action: the part of a
     // hierarchical plan no cache can take away.
-    registry.add("hierarchy", "top level only (no expansion)", unit: "plan") { n in
+    registry.add("hierarchy", "top level only (no expansion)", unit: "plan", counters: {
+        var tally = SearchTally()
+        for member in members { tally.add(planner.search(from: member, goal: goal, actions: tasks)) }
+        return tally.counts
+    }) { n in
         var sum = 0
         for i in 0..<n {
             sum &+= planner.plan(from: members[i & mask], goal: goal, actions: tasks)?.count ?? -1
@@ -115,8 +133,28 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
         return cache.statistics.hitRate > 0.8 ? nil : "hit rate \(cache.statistics.hitRate)"
     }
 
+    // Counted on a cache of its own, over the first members of the crowd:
+    // the plans made for them, and what the cache was asked on the way.
+    func tally(first count: Int, cache: GOAPSubPlanCache<Flat>?) -> () -> [Count] {
+        {
+            var tally = HierarchyTally()
+            guard var cache else {
+                for index in 0..<count {
+                    tally.add(planner.planHierarchically(from: Squad.member(index), goal: goal, tasks: tasks, recovery: recovering))
+                }
+                return tally.counts
+            }
+            for index in 0..<count {
+                tally.add(planner.planHierarchically(
+                    from: Squad.member(index), goal: goal, tasks: tasks, recovery: recovering, cache: &cache))
+            }
+            return tally.counts + counts(of: cache.statistics)
+        }
+    }
+
     let noCache = Counter()
-    registry.add("sub-plan cache", "plan for the next member", variant: "no cache", unit: "plan", repeatable: false) { n in
+    registry.add("sub-plan cache", "plan for the next member", variant: "no cache", unit: "plan", repeatable: false,
+                 counters: tally(first: 2_000, cache: nil)) { n in
         var sum = 0
         for _ in 0..<n {
             sum &+= length(planner.planHierarchically(
@@ -139,7 +177,9 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
     // benchmark here whose samples run well past the usual length.
     let wholeState = Cached(GOAPSubPlanCache<Flat>())
     registry.add("sub-plan cache", "plan for the next member", variant: "cache keyed by the whole state", unit: "plan",
-                 repeatable: false, minimumIterations: 4096) { n in
+                 repeatable: false, minimumIterations: 4096,
+                 // Enough members to fill the cache and make it evict.
+                 counters: tally(first: 6_000, cache: GOAPSubPlanCache<Flat>())) { n in
         var sum = 0
         for _ in 0..<n {
             sum &+= length(planner.planHierarchically(
@@ -151,7 +191,8 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
 
     let masked = Cached(GOAPSubPlanCache<Flat>(relevantMasks: Squad.masks))
     registry.add("sub-plan cache", "plan for the next member", variant: "cache keyed by relevant facts", unit: "plan",
-                 repeatable: false, check: cachedAgrees) { n in
+                 repeatable: false, counters: tally(first: 2_000, cache: GOAPSubPlanCache<Flat>(relevantMasks: Squad.masks)),
+                 check: cachedAgrees) { n in
         var sum = 0
         for _ in 0..<n {
             sum &+= length(planner.planHierarchically(
@@ -193,7 +234,25 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
         return cache.statistics.hitRate > 0.8 ? nil : "hit rate \(cache.statistics.hitRate)"
     }
 
-    registry.add("sub-plan cache", "plan for the next member", variant: "no cache, Rich", unit: "plan") { n in
+    func richTally(cache: GOAPSubPlanCache<RichSquad.Step>?) -> () -> [Count] {
+        {
+            var tally = HierarchyTally()
+            guard var cache else {
+                for member in richMembers.prefix(2_000) {
+                    tally.add(richPlanner.planHierarchically(from: member, goal: richGoal, tasks: richTasks, recovery: recovering))
+                }
+                return tally.counts
+            }
+            for member in richMembers.prefix(2_000) {
+                tally.add(richPlanner.planHierarchically(
+                    from: member, goal: richGoal, tasks: richTasks, recovery: recovering, cache: &cache))
+            }
+            return tally.counts + counts(of: cache.statistics)
+        }
+    }
+
+    registry.add("sub-plan cache", "plan for the next member", variant: "no cache, Rich", unit: "plan",
+                 counters: richTally(cache: nil)) { n in
         var sum = 0
         for i in 0..<n {
             sum &+= richLength(richPlanner.planHierarchically(
@@ -208,7 +267,9 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
     }
     let richMasked = RichCached()
     registry.add("sub-plan cache", "plan for the next member", variant: "cache keyed by relevant facts, Rich", unit: "plan",
-                 repeatable: false, check: richAgrees) { n in
+                 repeatable: false,
+                 counters: richTally(cache: GOAPSubPlanCache<RichSquad.Step>(relevantFacts: RichSquad.relevant)),
+                 check: richAgrees) { n in
         var sum = 0
         for _ in 0..<n {
             sum &+= richLength(richPlanner.planHierarchically(
@@ -320,10 +381,28 @@ func addAgentBenchmarks(to registry: inout Registry) {
         { holder.agent.status == .running ? nil : "the agent is \(holder.agent.status), not running" }
     }
 
+    /// What a new agent does over a thousand updates, shown `worlds` in
+    /// turn after a first look at `first`: how often it searched, and how
+    /// many of those updates left it with an action. The counted agent is
+    /// made here, so the ones the benchmarks keep warm are left as they are.
+    func watched<Action: GOAPAction>(
+        _ agent: GOAPAgent<Action>, first: Action.State, then worlds: [Action.State]
+    ) -> () -> [Count] {
+        {
+            var agent = agent
+            agent.update(observing: first)
+            var busy = 0
+            for turn in 0..<1_000 where agent.update(observing: worlds[turn % worlds.count]).current != nil { busy += 1 }
+            return [Count("updates", 1_001), Count("searches", agent.diagnostics.searchCount), Count("updatesWithAnAction", busy)]
+        }
+    }
+
     // Nothing moves: what an update costs when there is nothing to decide.
     let steady = running(GOAPAgent(goals: [stayFed, patrol], actions: actions))
     let still = world()
-    registry.add("agent", "update, world unchanged", variant: "plan running", unit: "update", check: isRunning(steady)) { n in
+    registry.add("agent", "update, world unchanged", variant: "plan running", unit: "update",
+                 counters: watched(GOAPAgent(goals: [stayFed, patrol], actions: actions), first: world(), then: [still]),
+                 check: isRunning(steady)) { n in
         var sum = 0
         for _ in 0..<n { sum &+= steady.agent.update(observing: still).current == nil ? 0 : 1 }
         return sum
@@ -332,7 +411,8 @@ func addAgentBenchmarks(to registry: inout Registry) {
     let hungry = world(fed: false)
     let stuck = Holder(GOAPAgent(goals: [stayFed], actions: [eat]))
     stuck.agent.update(observing: hungry)
-    registry.add("agent", "update, world unchanged", variant: "stuck", unit: "update", check: {
+    registry.add("agent", "update, world unchanged", variant: "stuck", unit: "update",
+                 counters: watched(GOAPAgent(goals: [stayFed], actions: [eat]), first: hungry, then: [hungry]), check: {
         stuck.agent.status == .stuck ? nil : "the agent is \(stuck.agent.status), not stuck"
     }) { n in
         var sum = 0
@@ -354,7 +434,9 @@ func addAgentBenchmarks(to registry: inout Registry) {
     // Equal to what the agent saw, but not the same storage: the comparison
     // has to look at the contents, as it would with a fresh observation.
     let richStill = Domains.chain(10).rich(Flags11.self).start
-    registry.add("agent", "update, world unchanged", variant: "plan running, Rich state", unit: "update", check: {
+    registry.add("agent", "update, world unchanged", variant: "plan running, Rich state", unit: "update",
+                 counters: watched(GOAPAgent(goals: [richPatrol], actions: richChain.actions), first: richChain.start, then: [richStill]),
+                 check: {
         richSteady.agent.status == .running ? nil : "the agent is \(richSteady.agent.status), not running"
     }) { n in
         var sum = 0
@@ -368,6 +450,7 @@ func addAgentBenchmarks(to registry: inout Registry) {
     let odd = world(tick: true)
     let ticking = running(GOAPAgent(goals: [stayFed, patrol], actions: actions))
     registry.add("agent", "update, unrelated fact changing", variant: "nothing else to do", unit: "update",
+                 counters: watched(GOAPAgent(goals: [stayFed, patrol], actions: actions), first: world(), then: [odd, even]),
                  check: isRunning(ticking)) { n in
         var sum = 0
         for _ in 0..<n {
@@ -388,8 +471,14 @@ func addAgentBenchmarks(to registry: inout Registry) {
         return holder
     }
     let eager = hungryAgent(GOAPAgentPolicy())
+    func hungryWatched(_ policy: GOAPAgentPolicy) -> () -> [Count] {
+        watched(
+            GOAPAgent(goals: [stayFed, patrol], actions: actions, policy: policy),
+            first: hungryEven, then: [hungryOdd, hungryEven]
+        )
+    }
     registry.add("agent", "update, unrelated fact changing", variant: "a goal has no plan, retry 1",
-                 unit: "update", check: isRunning(eager)) { n in
+                 unit: "update", counters: hungryWatched(GOAPAgentPolicy()), check: isRunning(eager)) { n in
         var sum = 0
         for _ in 0..<n {
             eager.flip.toggle()
@@ -399,7 +488,7 @@ func addAgentBenchmarks(to registry: inout Registry) {
     }
     let patient = hungryAgent(GOAPAgentPolicy(retryInterval: 60))
     registry.add("agent", "update, unrelated fact changing", variant: "a goal has no plan, retry 60",
-                 unit: "update", check: isRunning(patient)) { n in
+                 unit: "update", counters: hungryWatched(GOAPAgentPolicy(retryInterval: 60)), check: isRunning(patient)) { n in
         var sum = 0
         for _ in 0..<n {
             patient.flip.toggle()
@@ -421,8 +510,26 @@ func addAgentBenchmarks(to registry: inout Registry) {
         }
         return agent.status == .idle && agent.diagnostics.searchCount == 1 ? steps : -1
     }
+    /// The same errand, counted: the actions carried out and the searches
+    /// it took to find them.
+    func errandCounts<State: WorldState>(
+        _ goal: GOAPGoal<State>, _ actions: [BasicAction<State>], from start: State
+    ) -> () -> [Count] {
+        {
+            var agent = GOAPAgent(goals: [goal], actions: actions)
+            var state = start
+            var steps = 0
+            for _ in 0..<40 {
+                guard let action = agent.update(observing: state).current else { break }
+                state = state.applying(action.effects)
+                steps += 1
+            }
+            return [Count("actions", steps), Count("searches", agent.diagnostics.searchCount)]
+        }
+    }
     let errandStart = world()
-    registry.add("agent", "errand (10 actions to the goal)", variant: "Boolean", unit: "errand", check: {
+    registry.add("agent", "errand (10 actions to the goal)", variant: "Boolean", unit: "errand",
+                 counters: errandCounts(patrol, patrolSteps, from: errandStart), check: {
         let steps = errand(patrol, patrolSteps, from: errandStart)
         return steps == 10 ? nil : "the errand took \(steps) steps, or more than one search"
     }) { n in
@@ -430,7 +537,8 @@ func addAgentBenchmarks(to registry: inout Registry) {
         for _ in 0..<n { sum &+= errand(patrol, patrolSteps, from: errandStart) }
         return sum
     }
-    registry.add("agent", "errand (10 actions to the goal)", variant: "Rich", unit: "errand", check: {
+    registry.add("agent", "errand (10 actions to the goal)", variant: "Rich", unit: "errand",
+                 counters: errandCounts(richPatrol, richChain.actions, from: richChain.start), check: {
         let steps = errand(richPatrol, richChain.actions, from: richChain.start)
         return steps == 10 ? nil : "the errand took \(steps) steps, or more than one search"
     }) { n in
@@ -458,7 +566,16 @@ func addAgentBenchmarks(to registry: inout Registry) {
     }
     let chooser = Chooser(GOAPAgent(goals: goalSets[0], actions: reach, strategy: .maxUtility))
     chooser.agent.update(observing: nothingDone)
-    registry.add("agent", "setGoals, then update (8 goals)", variant: "priorities moved", unit: "update", check: {
+    registry.add("agent", "setGoals, then update (8 goals)", variant: "priorities moved", unit: "update", counters: {
+        var probe = GOAPAgent(goals: goalSets[0], actions: reach, strategy: .maxUtility)
+        probe.update(observing: nothingDone)
+        var favouriteChosen = 0
+        for turn in 1...1_000 {
+            probe.setGoals(goalSets[turn & 7])
+            if probe.update(observing: nothingDone).goal?.name == "goal\(turn & 7)" { favouriteChosen += 1 }
+        }
+        return [Count("updates", 1_001), Count("searches", probe.diagnostics.searchCount), Count("favouriteChosen", favouriteChosen)]
+    }, check: {
         var probe = GOAPAgent(goals: goalSets[0], actions: reach, strategy: .maxUtility)
         probe.update(observing: nothingDone)
         let searches = probe.diagnostics.searchCount
@@ -598,7 +715,18 @@ func addCrowdBenchmarks(to registry: inout Registry) {
     for (position, size) in [100, 500, 2000].enumerated() {
         let crowd = Crowd(size: size)
         registry.add("crowd", "one frame, every agent updated", variant: "\(size) agents", unit: "frame",
-                     repeatable: false, check: position == 0 ? behaves : { nil }) { n in
+                     repeatable: false, counters: {
+            // A crowd of its own, three patrols long. The searches include
+            // the run-in, in which every guard plans once.
+            let counted = Crowd(size: size)
+            var busy = 0
+            for _ in 0..<120 { busy += counted.step() }
+            return [
+                Count("frames", Crowd.runIn + 120), Count("searches", counted.searches),
+                Count("patrolsFinished", counted.patrolsFinished), Count("stuck", counted.stuck),
+                Count("updatesWithAnAction", busy),
+            ]
+        }, check: position == 0 ? behaves : { nil }) { n in
             var sum = 0
             for _ in 0..<n { sum &+= crowd.step() }
             return sum

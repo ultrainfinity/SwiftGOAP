@@ -394,7 +394,7 @@ The repository carries a benchmark suite as a package of its own:
 swift run -c release --package-path Benchmarks
 ```
 
-It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent and a crowd of agents — 77 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
+It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent and a crowd of agents — 77 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. It also counts what the scenarios do — nodes expanded, answers from the cache, searches an agent makes — and CI compares those counts with `Benchmarks/counters.txt` on every pull request, since unlike a timing they are the same on every machine. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
 
 A selection from an Apple M4 (ordinary release build, Swift 6, medians):
 

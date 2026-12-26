@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The benchmark suite counts what its scenarios do and checks the counts against a file ([#36](https://github.com/ultrainfinity/SwiftGOAP/issues/36)). `Benchmarks/counters.txt` records, for 53 of the 77 benchmarks, the nodes each search expands and generates, the plans found and their cost, the answers the sub-plan cache gives, and the searches an agent or a crowd makes: 309 counts that are the same on every machine, in a debug build and a release one. `SwiftGOAPBenchmarks --check-counters <file>` exits with status 1 if any differs, `--write-counters <file>` records them afresh, and `--counters` prints them. CI runs the check on macOS and on Linux, so a change that makes a search do more work, or less, fails there until the file is written afresh with it. Nothing in the library changed.
+
 ## [0.2.0] — 2026-12-13
 
 Planning in levels, an agent that follows its plans, and a library that is fast as it comes. New: hierarchical planning with sub-planners and a cache for their expansions, `GOAPAgent`, search reports that say why there is no plan, `minimumCost`, picking a plan up in the world as observed, and a benchmark suite. `RichWorldState` is rebuilt on a list of facts you declare and plans 4 to 100 times faster; the hot paths are `@inlinable`, so an ordinary release build of a client gets what used to take cross-module optimization. 410 tests, up from 54.

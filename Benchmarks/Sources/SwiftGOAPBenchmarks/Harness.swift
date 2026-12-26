@@ -37,6 +37,13 @@ struct Benchmark {
     /// time per node, which tells a search that got slower at each node from
     /// one that now visits more of them. Asked once, before timing.
     let expansions: (() -> Int)?
+    /// What the scenario does, counted — nodes expanded, cache hits,
+    /// searches an agent made — for benchmarks where that is worth pinning
+    /// down. Unlike a timing, the counts are the same on every machine and
+    /// in every build; see Counters.swift. The closure works on a scenario
+    /// of its own and leaves alone anything `run` carries from batch to
+    /// batch, so counting changes nothing that is timed.
+    let counters: (() -> [Count])?
     let run: (Int) -> Int
 
     var id: String {
@@ -63,6 +70,7 @@ struct Registry {
         repeatable: Bool = true,
         minimumIterations: Int = 1,
         expansions: (() -> Int)? = nil,
+        counters: (() -> [Count])? = nil,
         check: @escaping () -> String? = { nil },
         _ run: @escaping (Int) -> Int
     ) {
@@ -70,7 +78,7 @@ struct Registry {
         let benchmark = Benchmark(
             group: group, name: name, variant: variant, unit: unit,
             check: check, repeatable: repeatable, minimumIterations: minimumIterations,
-            expansions: expansions, run: run
+            expansions: expansions, counters: counters, run: run
         )
         precondition(
             !benchmarks.contains { $0.id == benchmark.id },
@@ -114,6 +122,14 @@ struct Options {
     var smoke = false
     var list = false
     var allowDebug = false
+    /// Print the counts of what the scenarios do.
+    var printCounters = false
+    /// Write those counts to this file.
+    var writeCountersPath: String?
+    /// Compare them with this file, and fail if any differs.
+    var checkCountersPath: String?
+
+    var wantsCounters: Bool { printCounters || writeCountersPath != nil || checkCountersPath != nil }
 }
 
 /// The timings of one benchmark: nanoseconds per iteration, one value per

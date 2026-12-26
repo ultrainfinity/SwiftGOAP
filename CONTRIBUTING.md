@@ -22,6 +22,7 @@ swift test --filter PerformanceTests                    # XCTMeasure baselines (
 swift build -Xswiftc -strict-concurrency=complete       # strict-concurrency check, tests included
 swift package generate-documentation --target SwiftGOAP  # the DocC catalog builds without warnings
 swift run --package-path Benchmarks SwiftGOAPBenchmarks --smoke   # every benchmark's scenario holds, and the measuring code works
+swift run --package-path Benchmarks SwiftGOAPBenchmarks --check-counters Benchmarks/counters.txt   # searches, caches and agents do the work on record
 swift run --package-path Tests/NoFoundationLinkCheck     # a client without Foundation links and runs
 ```
 
@@ -37,6 +38,12 @@ swift run -c release --package-path Benchmarks SwiftGOAPBenchmarks --compare Ben
 ```
 
 The comparison calls a benchmark slower or faster only when the samples of the two runs back it, and lists as unclear one whose median moved without that — measure those again before reading anything into them. A nanosecond-scale row can also move by a few percent just because the binary was rebuilt. [Benchmarks/README.md](Benchmarks/README.md) says how the suite measures, what its numbers do not say, and how to add a benchmark.
+
+CI cannot time anything, but it does check what the library does: the nodes every search in the suite expands, the answers the sub-plan cache gives and the searches an agent makes are recorded in `Benchmarks/counters.txt`, and a pull request in which any of them differs fails. They are the same on every machine and in every build. If your change is meant to alter them — the search visits fewer nodes, say — write the file afresh and commit it with the change, and say in the pull request which counts moved and why:
+
+```bash
+swift run --package-path Benchmarks SwiftGOAPBenchmarks --write-counters Benchmarks/counters.txt
+```
 
 The planner, the agent and `BooleanWorldState` are fast in a client's build because their hot paths are `@inlinable`: the client compiles them for its own types. A function called from the search loop or from `GOAPAgent.update` has to be `@inlinable` too, and what it touches `@usableFromInline`, or the call falls back to generic code that is several times slower — silently. The benchmarks are an ordinary client, so they show it: compare a run with one built with `-Xswiftc -cross-module-optimization`, and the two should agree. Cold code — descriptions, error messages, configuration — stays as it is.
 
