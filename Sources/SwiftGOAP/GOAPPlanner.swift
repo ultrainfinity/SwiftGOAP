@@ -30,8 +30,35 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// release behaviour from a debug build.
     @usableFromInline var trapsOnCostBelowMinimum = assertionsAreEnabled
 
+    /// Whether `plan` turns away a goal the facts rule out without searching
+    /// for it.
+    ///
+    /// Before searching over a fixed list of actions, `plan` asks the start
+    /// state what its facts could come to hold through them — see
+    /// `WorldState.reachability(with:)` — and if the goal cannot hold even
+    /// of that, there is no plan and it returns `nil` at once. Asking costs
+    /// about what expanding one state does, and saves the whole search
+    /// wherever it applies: for a goal no action provides, that is every
+    /// state the actions can reach. Choosing among goals asks once for all of
+    /// them, and a `GOAPAgent` planning over a list of actions asks too.
+    ///
+    /// It changes no answer, only the work: a goal turned away is one a
+    /// search would have found no plan for. Nor does it touch `search`, which
+    /// always searches and reports what the search saw, or `actionsFor:`,
+    /// whose actions are known only state by state, or a state type that
+    /// works out no reachability. Set it to `false` to have `plan` search
+    /// every time.
+    public var checksReachability: Bool
+
     public init(maxNodes: Int = 10_000) {
         self.maxNodes = maxNodes
+        self.checksReachability = true
+    }
+
+    /// A planner with `checksReachability` as given.
+    public init(maxNodes: Int = 10_000, checksReachability: Bool) {
+        self.maxNodes = maxNodes
+        self.checksReachability = checksReachability
     }
 
     /// The cheapest plan from `start` that satisfies `goal`, or `nil` if no
@@ -48,7 +75,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         goal: State.Conditions,
         actions: [Action]
     ) -> GOAPPlan<Action>? where Action.State == State {
-        runSearch(
+        if isRuledOut(goal, from: start, actions: actions) { return nil }
+        return runSearch(
             from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: false
         ).plan
     }
@@ -79,7 +107,9 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// Use it while building a domain, or when `plan` returns `nil` and you
     /// need to know whether to raise `maxNodes` or fix the actions. It finds
     /// the same plan as `plan` and, given the actions as an array, takes
-    /// about as long.
+    /// about as long — except for a goal `plan` turns away without a search
+    /// (see `checksReachability`): `search` always searches, since what the
+    /// search saw is what it is asked for.
     @inlinable
     public func search<Action: GOAPAction>(
         from start: State,
@@ -87,6 +117,38 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         actions: [Action]
     ) -> GOAPSearchReport<Action> where Action.State == State {
         runSearch(from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: true)
+    }
+
+    /// As `search(from:goal:actions:)`, but for a goal the facts rule out
+    /// the report is made without a search: `.unreachable`, nothing
+    /// expanded, and the start as the closest the actions get. This is what
+    /// a `GOAPAgent` asks, which wants an answer on every update and keeps
+    /// the report only to show.
+    @inlinable
+    func searchUnlessRuledOut<Action: GOAPAction>(
+        from start: State,
+        goal: State.Conditions,
+        actions: [Action]
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        if checksReachability, let reachability = start.reachability(with: actions),
+           !State.mayHold(goal, in: reachability), !start.satisfies(goal) {
+            return Self.ruledOut(goal, from: start, by: reachability, actions: actions)
+        }
+        return runSearch(from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: true)
+    }
+
+    /// Whether `goal` needs no search to be known out of reach: it could not
+    /// hold even if every action's effects only ever added to what the facts
+    /// can be. Only a fixed list of actions can be gone through beforehand.
+    @inlinable
+    func isRuledOut<Action: GOAPAction>(
+        _ goal: State.Conditions,
+        from start: State,
+        actions: [Action]
+    ) -> Bool where Action.State == State {
+        guard checksReachability, let reachability = start.reachability(with: actions) else { return false }
+        // A goal that holds already is an empty plan, whatever else is said.
+        return !State.mayHold(goal, in: reachability) && !start.satisfies(goal)
     }
 
     /// Same as `search(from:goal:actions:)`, with actions generated per state.
@@ -414,11 +476,23 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         actions: [Action],
         selectingBy strategy: GoalSelectionStrategy = .priority
     ) -> (goal: GOAPGoal<State>, plan: GOAPPlan<Action>)? where Action.State == State {
+        // What the facts could come to hold depends on the start and the
+        // actions, not on the goal: worked out once, it serves every goal.
+        let reachability = checksReachability ? start.reachability(with: actions) : nil
+        func plan(for goal: GOAPGoal<State>) -> GOAPPlan<Action>? {
+            if let reachability, !State.mayHold(goal.conditions, in: reachability), !start.satisfies(goal.conditions) {
+                return nil
+            }
+            return runSearch(
+                from: start, goal: goal.conditions, fixed: actions, actionsFor: { _ in [] }, trackingActions: false
+            ).plan
+        }
+
         switch strategy {
         case .priority:
             let ordered = goals.sorted { $0.priority > $1.priority }
             for goal in ordered {
-                if let plan = plan(from: start, goal: goal.conditions, actions: actions) {
+                if let plan = plan(for: goal) {
                     return (goal, plan)
                 }
             }
@@ -456,7 +530,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                         continue
                     }
                 }
-                guard let plan = plan(from: start, goal: goal.conditions, actions: actions) else {
+                guard let plan = plan(for: goal) else {
                     continue
                 }
                 let score = goal.utility(afterPaying: plan.totalCost)
@@ -890,6 +964,39 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             return "action '\(action.name)' costs \(cost), below its minimumCost of \(minimum)"
         }
         return nil
+    }
+
+    /// The report of a search that was not made, because `reachability`
+    /// shows that `goal` cannot come to hold.
+    @inlinable
+    static func ruledOut<Action: GOAPAction>(
+        _ goal: State.Conditions,
+        from start: State,
+        by reachability: State.Reachability,
+        actions: [Action]
+    ) -> GOAPSearchReport<Action> where Action.State == State {
+        // The actions that cannot apply anywhere, by name: a name is listed
+        // once, and not at all if any action of that name could apply.
+        var names: [String] = []
+        var mayApply: Set<String> = []
+        for action in actions where State.mayHold(action.preconditions, in: reachability) {
+            mayApply.insert(action.name)
+        }
+        var listed: Set<String> = []
+        for action in actions {
+            let name = action.name
+            if listed.insert(name).inserted && !mayApply.contains(name) { names.append(name) }
+        }
+        return GOAPSearchReport(
+            result: .failure(.unreachable),
+            statistics: GOAPSearchStatistics(
+                expandedNodes: 0, generatedNodes: 0, reachedStates: 1,
+                reopenedNodes: 0, peakFrontier: 0
+            ),
+            closest: GOAPPlan(actions: [], states: [start]),
+            remainingDistance: start.heuristicDistance(to: goal),
+            inapplicableActions: names
+        )
     }
 
     /// The plan that leads from the start of a search to the state numbered

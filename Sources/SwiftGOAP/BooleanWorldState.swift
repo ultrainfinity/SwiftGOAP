@@ -139,6 +139,75 @@ extension BooleanWorldState {
     }
 }
 
+// MARK: - What the facts could come to be
+
+extension BooleanWorldState {
+    /// For each fact, whether it could come to be true and whether it could
+    /// pass for false. A fact that is unknown passes for false, as it does in
+    /// `satisfies`, which compares bits and does not ask what the state
+    /// knows; it can come to be true only if some action sets it.
+    public struct Reachability: Sendable {
+        @usableFromInline var mayBeTrue: UInt64
+        @usableFromInline var mayBeFalse: UInt64
+
+        @inlinable
+        init(mayBeTrue: UInt64, mayBeFalse: UInt64) {
+            self.mayBeTrue = mayBeTrue
+            self.mayBeFalse = mayBeFalse
+        }
+    }
+
+    /// The facts as they are here, and then whatever the effects of an
+    /// action make of them, for every action whose preconditions could hold
+    /// of what has been gathered so far — until a pass over the actions adds
+    /// nothing. A pass is a few word operations an action. There is one
+    /// pass if no action had to be passed over in it, and otherwise as many
+    /// as the longest run of actions each waiting on one listed after it,
+    /// plus one.
+    @inlinable
+    public func reachability<Action: GOAPAction>(
+        with actions: [Action]
+    ) -> Reachability? where Action.State == BooleanWorldState {
+        var mayBeTrue = _bits
+        // Not `& _mask`: a fact this state does not know satisfies a
+        // condition that it be false, so it counts as one that could be.
+        var mayBeFalse = ~_bits
+        // Once through. If no action had to be passed over, there is nothing
+        // to wait for: that is the usual case, and it is one pass.
+        var waiting = false
+        for index in actions.indices {
+            let needs = actions[index].preconditions
+            if needs._bits & ~mayBeTrue == 0 && (~needs._bits & needs._mask) & ~mayBeFalse == 0 {
+                let gives = actions[index].effects
+                mayBeTrue |= gives._bits
+                mayBeFalse |= ~gives._bits & gives._mask
+            } else {
+                waiting = true
+            }
+        }
+        while waiting {
+            let wasTrue = mayBeTrue
+            let wasFalse = mayBeFalse
+            for index in actions.indices {
+                let needs = actions[index].preconditions
+                if needs._bits & ~mayBeTrue == 0 && (~needs._bits & needs._mask) & ~mayBeFalse == 0 {
+                    let gives = actions[index].effects
+                    mayBeTrue |= gives._bits
+                    mayBeFalse |= ~gives._bits & gives._mask
+                }
+            }
+            waiting = mayBeTrue != wasTrue || mayBeFalse != wasFalse
+        }
+        return Reachability(mayBeTrue: mayBeTrue, mayBeFalse: mayBeFalse)
+    }
+
+    @inlinable
+    public static func mayHold(_ conditions: BooleanWorldState, in reachability: Reachability) -> Bool {
+        conditions._bits & ~reachability.mayBeTrue == 0
+            && (~conditions._bits & conditions._mask) & ~reachability.mayBeFalse == 0
+    }
+}
+
 // MARK: - Printing
 
 // `print`, `dump` and a failed `XCTAssertEqual` show a state as its two

@@ -119,6 +119,10 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     @usableFromInline var _diagnostics = GOAPAgentDiagnostics<Action>()
 
     @usableFromInline var actionsFor: @Sendable (State) -> [Action]
+    /// The actions, when they are a fixed list and not generated per state.
+    /// A search is given the list itself: the planner can go through a list
+    /// beforehand, and keeps track of its actions without reading a name.
+    @usableFromInline var fixedActions: [Action]?
     @usableFromInline var follower: PlanFollower<Action>?
     @usableFromInline var runningSince = 0
     @usableFromInline var heldLastUpdate = false
@@ -178,6 +182,11 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     // MARK: Creating an agent
 
     /// Creates an agent that plans over a fixed set of actions.
+    ///
+    /// The planner is handed the list itself. It can go through a list
+    /// before searching and turn away a goal the facts rule out, and it
+    /// keeps track of a list's actions by their place, not their name — so
+    /// give the agent a list where the actions do not depend on the state.
     public init(
         goals: [GOAPGoal<State>],
         actions: [Action],
@@ -194,6 +203,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             policy: policy,
             inertia: inertia
         )
+        fixedActions = actions
     }
 
     /// Creates an agent whose actions are generated per state — the
@@ -314,11 +324,13 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// While inertia holds the running action, the new plan waits for it.
     public mutating func setActions(_ actions: [Action]) {
         setActions(generatedBy: { _ in actions })
+        fixedActions = actions
     }
 
     /// Replaces the actions with ones generated per state.
     public mutating func setActions(generatedBy actionsFor: @escaping @Sendable (State) -> [Action]) {
         self.actionsFor = actionsFor
+        fixedActions = nil
         configVersion += 1
         configChanged = true
         pendingReplan = true
@@ -801,7 +813,12 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     ) -> GOAPSearchReport<Action> {
         let banned = Set(bans.map(\.name))
         let report: GOAPSearchReport<Action>
-        if banned.isEmpty {
+        if let fixedActions {
+            report = planner.searchUnlessRuledOut(
+                from: state, goal: goal.conditions,
+                actions: banned.isEmpty ? fixedActions : fixedActions.filter { !banned.contains($0.name) }
+            )
+        } else if banned.isEmpty {
             report = planner.search(from: state, goal: goal.conditions, actionsFor: actionsFor)
         } else {
             let source = actionsFor
