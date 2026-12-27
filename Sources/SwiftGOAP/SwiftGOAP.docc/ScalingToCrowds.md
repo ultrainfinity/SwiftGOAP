@@ -126,9 +126,9 @@ An agent that must not wait even a frame — the one the player is looking at �
 
 **How long.** A limit on one search is the planner's: `maxNodes`, or a time budget, which counts from when the search begins, not from when it was asked for. A request that is given up stops within 64 expanded states, because `submitSearch` and `submitUpdate` tell the planner to watch for its task being cancelled.
 
-**A list, not a closure that hands out one.** Searches on several threads can share one list of actions: four at once over one list take about 8% longer each than one alone. A closure that returns one and the same array (`actionsFor: { _ in actions }`) is different. Every state a search expands is handed a reference to that array, which is a count kept in the array and written by every thread at once: four `plan` calls at once then take nine to ten times as long as one. A `search` or an agent's update, which do more for each state, take a quarter to a third longer. Where the actions do not depend on the state, give the planner or the agent the list.
+**A list, not a closure that hands out one.** Searches on several threads can share one list of actions: four at once over one list take about 7% longer each than one alone. A closure that returns one and the same array (`actionsFor: { _ in actions }`) is different. Every state a search expands is handed a reference to that array, which is a count kept in the array and written by every thread at once: four `plan` calls at once then take nine to ten times as long as one. A `search` or an agent's update, which do more for each state, take a quarter to a third longer. Both were measured when the search stopped taking references to a list (#44). Where the actions do not depend on the state, give the planner or the agent the list.
 
-**A start state of its own.** That 8% is for facts that are yes or no. A `RichWorldState` with numbers keeps them in storage that copies of the state share until one of them writes a number, and every state a search reaches begins as a copy of the one before. Searches at once from copies of one state therefore write to one count: on a problem of 30 flags and 6 numbers, four at once take 76 µs each where one alone takes 35 µs. A schema with text facts shares further: until a text is written, the list of a state's strings is the same list in every state, even in states that were built apart.
+**A start state of its own.** That 7% is for facts that are yes or no. A `RichWorldState` with numbers keeps them in storage that copies of the state share until one of them writes a number, and every state a search reaches begins as a copy of the one before. Searches at once from copies of one state therefore write to one count: on a problem of 30 flags and 6 numbers, four at once take 76 µs each where one alone takes 35 µs. A schema with text facts shares further: until a text is written, the list of a state's strings is the same list in every state, even in states that were built apart.
 
 ``WorldState/unshared()`` gives a state equal to the one asked, in storage of its own — the numbers, the list of strings and the strings in it — and a search from it shares none of that with a search from any other: the four then take 39 µs each. `submitSearch` and `submitUpdate` ask for it on the worker, so a crowd sent to the scheduler needs nothing done. Work of your own that plans from a state it was handed should ask once, on the thread that will search:
 
@@ -159,6 +159,8 @@ hierarchies.submit(for: villager.id) { worker in
 
 Each worker has a cache of its own, and each cache knows only what its worker has met.
 
+Hierarchies planned at once over one set of tasks still slow each other down: four at once take about twice as long for each plan as one alone, on `BooleanWorldState` and without a cache (measured in #46). What they share has not been found yet ([#47](https://github.com/ultrainfinity/SwiftGOAP/issues/47)).
+
 ## What it costs
 
 Measured by the benchmark suite on an Apple M4, three workers:
@@ -173,7 +175,7 @@ Measured by the benchmark suite on an Apple M4, three workers:
 | without the scheduler: a search of 1024 states alone, and on each of four threads at once over one list | 40 µs, 43 µs |
 | without the scheduler: a plan over numbers alone, on each of four threads from copies of one state, and from the state unshared | 35 µs, 76 µs, 39 µs |
 
-A request costs about what a search of 150 states does, so a search smaller than that is better made at home; nothing here is worth doing for a crowd whose frames are already quick. Where the searches are what a frame is spent on, the frame's own thread is left with the updates, and the searches get done on however many cores you give them.
+A request costs about what a search of 180 states on `BooleanWorldState` does, so a search smaller than that is better made at home; nothing here is worth doing for a crowd whose frames are already quick. Where the searches are what a frame is spent on, the frame's own thread is left with the updates, and the searches get done on however many cores you give them.
 
 ``GOAPPlanScheduler/statistics()`` says how it is going. Requests that keep `waiting` growing are more than the workers can keep up with: lower the priority of whoever can wait, or ask less often.
 
