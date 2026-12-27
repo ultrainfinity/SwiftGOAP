@@ -111,6 +111,18 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// Index of `currentAction` in `plan`.
     @inlinable public var stepIndex: Int? { follower?.cursor }
 
+    /// Whether the latest update wanted a search and got no answer: it was
+    /// told to leave searching for later (`searching: false`), the planner
+    /// was stopped, or the update's time was up before the search had its
+    /// turn. The goals are listed last in `diagnostics.unplannableGoals`,
+    /// and the next update that may search takes them up first.
+    ///
+    /// This is what to ask after `update(observing:elapsed:searching:)`
+    /// with `searching: false`: `true` means the agent has decided all it
+    /// can without a search and the rest is for somebody with the time —
+    /// a copy of the agent updated on another thread, say.
+    @inlinable public var hasUnansweredSearches: Bool { !unanswered.isEmpty }
+
     // MARK: Private state
 
     // Everything from here to the initialisers is internal. It is marked as
@@ -141,6 +153,16 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     @usableFromInline var stopDeadline: UInt64 = .max
     @usableFromInline var stopCountdown = Int.max
     @usableFromInline var stopReason: GOAPSearchFailure?
+    /// Whether the update in hand leaves its searches for later: see
+    /// `update(observing:elapsed:searching:)`.
+    @usableFromInline var withholding = false
+    /// What the latest update left for the next, if it left a search for
+    /// later; `nil` after any other update, which is nearly all of them.
+    /// The next update, if it is shown the same world with no time passed,
+    /// is the rest of that one: it is not held by inertia for what the
+    /// first part began, and it answers for the reason the first part had
+    /// to search.
+    @usableFromInline var unfinished: GOAPAgentUnfinishedUpdate?
     /// The searches of the update in hand that were no answer: told to stop,
     /// not begun because the update's time was already up, or begun on what
     /// little of it was left.
@@ -364,6 +386,15 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         fixedActions = actions
     }
 
+    /// Gives the agent an array of its actions that no other copy of it
+    /// holds. Nothing the agent does changes; what changes is that its
+    /// searches no longer write to a count that the searches of every other
+    /// copy, on other threads, write to as well.
+    @inlinable
+    mutating func takeActionsOfItsOwn() {
+        if let list = fixedActions { fixedActions = list.map { $0 } }
+    }
+
     /// Replaces the actions with ones generated per state.
     public mutating func setActions(generatedBy actionsFor: @escaping @Sendable (State) -> [Action]) {
         self.actionsFor = actionsFor
@@ -426,18 +457,56 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     ///     actions' effects touch, exactly as a state you plan from does.
     ///   - elapsed: Time since the previous update, in units of your choice;
     ///     must not be negative.
+    ///   - searching: Whether this update may search. `false` makes it do
+    ///     everything else and leave the searches for later.
     ///
     /// When the observed state and the configuration are what they were, an
     /// update costs one state comparison and nothing is searched, whether
     /// the agent is running, idle or stuck. `elapsed` adds up to at most
     /// `Int.max`, where `time` stays.
+    ///
+    /// **An update that does not search** is for a thread that cannot wait
+    /// for one. It follows the plan as any update does — moves on, falls
+    /// back, ends an action the world has overtaken — and uses every answer
+    /// the agent remembers, but where it would have searched it does not:
+    /// the goal goes without an answer, as it does when the planner is
+    /// stopped, and no goal is chosen in place of one that might turn out to
+    /// be the better. An agent left without a plan that way reports `.stuck`
+    /// and `hasUnansweredSearches`; one that only wanted to see whether
+    /// another goal should take over carries on with the plan it has. A goal
+    /// the facts rule out is still turned away, which takes no search.
+    ///
+    /// The searches are then somebody else's. Hand a copy of the agent to
+    /// another thread and update it there, with the same state and no time
+    /// elapsed: that update runs them, and the copy it leaves is the agent
+    /// to carry on with (see `GOAPPlanScheduler.submitUpdate`). Until it is
+    /// back, leave this one alone — two copies updated apart cannot be put
+    /// together again.
+    ///
+    /// That second update is the rest of the first. Inertia does not hold
+    /// it for an action the first part began, and it decides on the goals
+    /// and actions as the first part found them changed. The two together
+    /// leave the agent where one update that searched would have: the same
+    /// goal, plan and step, the same bans, the same searches counted. What
+    /// differs is what is announced on the way. The first part cannot know
+    /// what comes next: an action whose plan is over it ends, and a plan
+    /// that has fallen back a step it follows there. If the second part
+    /// then comes back to the action the first ended, it says to begin it
+    /// again, where a single update would have let it carry on unremarked.
+    /// To the agent's clock it never stopped.
     @inlinable
     @discardableResult
-    public mutating func update(observing state: State, elapsed: Int = 1) -> GOAPAgentUpdate<Action> {
+    public mutating func update(
+        observing state: State, elapsed: Int = 1, searching: Bool = true
+    ) -> GOAPAgentUpdate<Action> {
         precondition(elapsed >= 0, "GOAPAgent.update: elapsed must not be negative")
         _time = _time.addingUpTo(elapsed)
         stopIsMade = false
+        withholding = !searching
         spent = 0
+        // What an update that leaves its searches for later puts back, so
+        // that the one which finishes it owes what this one owed.
+        let owedBefore = withholding ? owed : nil
         owing = !owed.isEmpty
         if owing { owed.removeAll() }
         if !unanswered.isEmpty { unanswered.removeAll() }
@@ -447,6 +516,13 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         let isFirst = _lastObservation == nil
         let changed = isFirst || _lastObservation != state
         _lastObservation = state
+        // The rest of an update that left its searches for later. Nothing
+        // of this is looked at, update after update, unless one did.
+        var resuming: GOAPAgentUnfinishedUpdate?
+        if let left = unfinished {
+            unfinished = nil
+            if elapsed == 0 && !changed { resuming = left }
+        }
 
         let running = _currentAction
         let searchesBefore = _diagnostics._searchCount
@@ -486,7 +562,7 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         pendingFailure = false
 
         // 2. Inertia: inside the window nothing is re-read.
-        if let running, endReason == nil, _time - runningSince < inertia(running) {
+        if let running, endReason == nil, resuming == nil, _time - runningSince < inertia(running) {
             heldLastUpdate = true
             if bansLifted { banLiftedWhileHeld = true }
             refreshDiagnostics()
@@ -573,8 +649,10 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
         // 5. While a plan is running, see whether another goal should take over.
         var reconsidered = false
+        var tookOver = false
         if let following = follower, let current = _currentGoal, evaluate {
-            if let (goal, plan) = challenger(to: current, following: following, in: state) {
+            if let (goal, plan) = challenger(to: current, following: following, in: state), !choiceWaits {
+                tookOver = true
                 if endReason != .completed {
                     endReason = .preempted
                     mayContinue = true
@@ -593,8 +671,11 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
 
         // 7. Work out what the caller has to stop and begin.
         let next = follower?.current
+        // Whether this update leaves a search for the next to make.
+        let leaves = withholding && !unanswered.isEmpty
         var ended: GOAPActionEnd<Action>?
         var started: Action?
+        let sinceBefore = runningSince
         if let running {
             if let reason = endReason {
                 if mayContinue, let next, next.name == running.name {
@@ -611,30 +692,66 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             started = next
             runningSince = _time
         }
+        if let resuming, let next, started != nil, let before = resuming.ended, before == next.name,
+           tookOver ? !resuming.completed : resuming.mayContinue {
+            // The action the first part of this update ended is the one
+            // the whole of it comes back to, and an update that searched
+            // would have let it carry on: to the agent's clock it never
+            // stopped, whatever was announced in between.
+            runningSince = resuming.since
+        }
         _currentAction = next
 
         var trigger: GOAPSearchTrigger?
-        if _diagnostics._searchCount != searchesBefore {
-            if let need {
-                trigger = need
+        let searched = _diagnostics._searchCount != searchesBefore
+        var why = GOAPSearchTrigger.retry
+        if searched || leaves {
+            if let resuming {
+                // The reason belongs to the update this one finishes.
+                why = resuming.trigger
+            } else if let need {
+                why = need
             } else if isFirst {
-                trigger = .firstUpdate
+                why = .firstUpdate
             } else if becameUnsatisfied {
-                trigger = .goalBecameUnsatisfied
+                why = .goalBecameUnsatisfied
             } else if pendingReconsider {
-                trigger = .requested
+                why = .requested
             } else if configChanged {
-                trigger = .configurationChanged
+                why = .configurationChanged
             } else if bansLifted && !changed {
-                trigger = .banLifted
+                why = .banLifted
             } else {
-                trigger = reconsidered && (changed || wasHeld) ? .reconsidered : .retry
+                // Without a search it cannot be told whether another goal
+                // was being weighed against the running one.
+                let weighed = reconsidered || (leaves && follower != nil)
+                why = weighed && (changed || wasHeld) ? .reconsidered : .retry
             }
+            if searched { trigger = why }
         }
         if evaluate || need != nil { refreshDiagnostics() }
         pendingReconsider = false
-        configChanged = false
         goalsTouched = false
+        if leaves {
+            // The update that finishes this one decides as this one would
+            // have: on a configuration still counted as changed, owing what
+            // this one owed.
+            if let ended {
+                unfinished = GOAPAgentUnfinishedUpdate(
+                    trigger: why, ended: ended.action.name, since: sinceBefore,
+                    mayContinue: mayContinue, completed: ended.reason == .completed
+                )
+            } else {
+                // Nothing ended here: what an earlier part ended still stands.
+                unfinished = GOAPAgentUnfinishedUpdate(
+                    trigger: why, ended: resuming?.ended, since: resuming?.since ?? 0,
+                    mayContinue: resuming?.mayContinue ?? false, completed: resuming?.completed ?? false
+                )
+            }
+            owed = owedBefore ?? []
+        } else {
+            configChanged = false
+        }
 
         return GOAPAgentUpdate(
             ended: ended, started: started, current: next, goal: _currentGoal,
@@ -669,7 +786,11 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         switch strategy {
         case .priority:
             for goal in order {
-                if let found = plan(for: goal, in: state, choosingAfresh: true) {
+                let found = plan(for: goal, in: state, choosingAfresh: true)
+                // A goal that went unasked may be the one to pursue: nothing
+                // below it is taken up in its place.
+                if choiceWaits { break }
+                if let found {
                     adopt(found.plan, for: goal, in: state)
                     return
                 }
@@ -680,7 +801,12 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             // resort with priority `Int.min` scores no higher than `Int.min`.
             var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>, score: Int)?
             for goal in order {
-                guard let found = plan(for: goal, in: state, choosingAfresh: true) else { continue }
+                let found = plan(for: goal, in: state, choosingAfresh: true)
+                if choiceWaits {
+                    best = nil
+                    break
+                }
+                guard let found else { continue }
                 let score = goal.utility(afterPaying: found.plan.totalCost)
                 if best.map({ score > $0.score }) ?? true {
                     best = (goal, found.plan, score)
@@ -712,9 +838,12 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         case .priority:
             // Only a goal that matters strictly more can interrupt.
             for goal in order where goal.priority > current.priority {
-                guard let found = plan(for: goal, in: state, choosingAfresh: false) else { continue }
+                let found = plan(for: goal, in: state, choosingAfresh: false)
+                if choiceWaits { return nil }
+                guard let found else { continue }
                 if found.madeHere { return (goal, found.plan) }
                 if let fresh = freshPlan(for: goal, in: state) { return (goal, fresh) }
+                if choiceWaits { return nil }
             }
             return nil
 
@@ -732,7 +861,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 var best: (goal: GOAPGoal<State>, plan: GOAPPlan<Action>, madeHere: Bool)?
                 var bestScore = bar
                 for goal in order where !satisfiedGoals.contains(goal.name) {
-                    guard let found = plan(for: goal, in: state, choosingAfresh: false) else { continue }
+                    let found = plan(for: goal, in: state, choosingAfresh: false)
+                    if choiceWaits { return nil }
+                    guard let found else { continue }
                     let score = goal.utility(afterPaying: found.plan.totalCost)
                     if score > bestScore {
                         bestScore = score
@@ -745,9 +876,17 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
                 // and judge again: the fresh plan may cost more or less than
                 // what was left of the old one, or not exist at all.
                 _ = freshPlan(for: best.goal, in: state)
+                if choiceWaits { return nil }
             }
         }
     }
+
+    /// Whether the update in hand has to leave the choice of a goal for
+    /// later: it does not search, and has met a goal it would have had to
+    /// search for. A goal chosen without that answer might be dropped for
+    /// another the moment it comes, so none is chosen: an agent with a plan
+    /// keeps it, and one without waits.
+    @inlinable var choiceWaits: Bool { withholding && !unanswered.isEmpty }
 
     @inlinable
     mutating func adopt(_ plan: GOAPPlan<Action>, for goal: GOAPGoal<State>, in state: State) {
@@ -889,9 +1028,17 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         from state: State
     ) -> GOAPSearchReport<Action> {
         let banned = Set(bans.map(\.name))
-        var limits = stopIsMade
-            ? planner.resumeStop(deadline: stopDeadline, countdown: stopCountdown, reason: stopReason)
-            : planner.makeStop()
+        var limits: GOAPSearchStop
+        if withholding {
+            // Not this update's to run. To everything after it that is a
+            // search told to stop before it began.
+            limits = GOAPSearchStop()
+            limits.reason = .cancelled
+        } else {
+            limits = stopIsMade
+                ? planner.resumeStop(deadline: stopDeadline, countdown: stopCountdown, reason: stopReason)
+                : planner.makeStop()
+        }
         let begun = limits.reason == nil
         let report: GOAPSearchReport<Action>
         if let fixedActions {
@@ -916,8 +1063,10 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         stopReason = limits.reason
         spent = spent.addingUpTo(report.statistics.expandedNodes)
         // A search that was not begun is not a search: the last one that
-        // ran stays the last.
-        if begun {
+        // ran stays the last. An update that leaves its searches for later
+        // still gets the answers that take none — the goal holds, or the
+        // facts rule it out — and those count as they do in any update.
+        if begun || (withholding && report.failure != .cancelled) {
             _diagnostics._searchCount += 1
             _diagnostics._lastSearch = report
         }
@@ -976,6 +1125,35 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     private struct Signature: Equatable {
         let name: String
         let priority: Int
+    }
+}
+
+/// What an update that left a search for later hands to the update that
+/// finishes it. Made only by such an update, so that an agent carries one
+/// word for it and, nearly always, nothing behind that word.
+@usableFromInline
+final class GOAPAgentUnfinishedUpdate: Sendable {
+    /// Why the update would have searched.
+    @usableFromInline let trigger: GOAPSearchTrigger
+    /// The action the update announced as ended, if it did, and since when
+    /// that action had been running.
+    @usableFromInline let ended: String?
+    @usableFromInline let since: Int
+    /// Whether that action might have carried on, had the plan that follows
+    /// begun with it, and whether it ended because its step was done. An
+    /// update that searches knows the plan that follows and lets such an
+    /// action carry on unannounced; the update that finishes this one needs
+    /// these to give it back its clock.
+    @usableFromInline let mayContinue: Bool
+    @usableFromInline let completed: Bool
+
+    @inlinable
+    init(trigger: GOAPSearchTrigger, ended: String?, since: Int, mayContinue: Bool, completed: Bool) {
+        self.trigger = trigger
+        self.ended = ended
+        self.since = since
+        self.mayContinue = mayContinue
+        self.completed = completed
     }
 }
 

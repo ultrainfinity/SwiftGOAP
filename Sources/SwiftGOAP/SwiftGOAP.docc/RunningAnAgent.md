@@ -142,6 +142,10 @@ The ``GOAPSearchReport`` tells an unreachable goal from a search cut short by `m
 
 Actions and goals are told apart by `name`. Bans, the "same action carries on" rule and the memory of failed searches all rely on it, so give every action and every goal a distinct name, and let generated actions carry their parameter in theirs ("goTo(armory)").
 
+## Many agents
+
+An agent searches inside `update`, on whatever thread calls it. Where a crowd's searches are more than a frame has time for, update with `searching: false` — everything but the searching — and hand the agents that ``GOAPAgent/hasUnansweredSearches`` to a ``GOAPPlanScheduler``, which runs their searches on background tasks. <doc:ScalingToCrowds> has the pattern.
+
 ## Composite actions
 
 A ``GOAPAgent`` does not expand composites: an agent over ``GOAPTask`` hands a `.subPlanner` step to you like any other action, and you can expand it with ``GOAPPlanner/refine(_:from:)`` when you get there.
