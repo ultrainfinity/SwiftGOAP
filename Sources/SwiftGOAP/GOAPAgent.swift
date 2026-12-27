@@ -386,15 +386,6 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         fixedActions = actions
     }
 
-    /// Gives the agent an array of its actions that no other copy of it
-    /// holds. Nothing the agent does changes; what changes is that its
-    /// searches no longer write to a count that the searches of every other
-    /// copy, on other threads, write to as well.
-    @inlinable
-    mutating func takeActionsOfItsOwn() {
-        if let list = fixedActions { fixedActions = list.map { $0 } }
-    }
-
     /// Replaces the actions with ones generated per state.
     public mutating func setActions(generatedBy actionsFor: @escaping @Sendable (State) -> [Action]) {
         self.actionsFor = actionsFor
