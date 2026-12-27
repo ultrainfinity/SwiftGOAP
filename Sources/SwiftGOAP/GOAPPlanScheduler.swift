@@ -143,14 +143,18 @@ public struct GOAPAgentTurn<Action: GOAPAction>: Sendable {
 /// limit on the time of one search is the planner's as well: `timeBudget`
 /// counts from when the search begins, not from when it was asked for.
 ///
-/// **Sharing.** Searches on several threads should not read one array of
-/// actions. A search takes hold of its list anew for every state it
-/// expands, and each time that is a count kept in the array, written by
-/// every thread at once: four searches over one list run several times
-/// slower than four over a copy each, and slower than one after another.
-/// `submitSearch` and `submitUpdate` give each request a list of its own;
-/// work of your own should do the same, inside the work — `actions.map {
-/// $0 }` is enough to make the array a new one.
+/// **Sharing.** Searches on several threads can read one list of actions:
+/// a search holds the list it was given and takes nothing more from it.
+/// Actions from a closure are another matter when the closure hands out
+/// one and the same array — `actionsFor: { _ in actions }`. Every state a
+/// search expands is then handed a reference to that array, and each is a
+/// count kept in the array, written by every thread at once: four `plan`
+/// calls at once take nine to ten times as long as one, and a `search` or
+/// an agent's update a quarter to a third longer. Where the actions do not
+/// depend on the state, give the list. A `RichWorldState` with numbers shares
+/// their storage with its copies until a number is written, so searches
+/// from copies of one such state slow each other too, to about half the
+/// speed for four at once: start each from a state built for it.
 ///
 /// **Answers can be late.** An answer says what was true of the state the
 /// request was made from. Before following a plan that has come back, ask
@@ -380,8 +384,6 @@ extension GOAPPlanScheduler {
         var planner = planner
         planner.stopsWhenTaskIsCancelled = true
         submit(for: id, priority: priority, revision: revision) { [planner] in
-            // A list of its own: see `GOAPPlanScheduler` on sharing.
-            let actions = actions.map { $0 }
             var stop = planner.makeStop()
             return planner.searchUnlessRuledOut(from: state, goal: goal, actions: actions, stop: &stop)
         }
@@ -435,8 +437,6 @@ extension GOAPPlanScheduler {
     ) where Output == GOAPAgentTurn<Action> {
         submit(for: id, priority: priority, revision: revision) {
             var agent = agent
-            // A list of actions of its own: see `GOAPPlanScheduler` on sharing.
-            agent.takeActionsOfItsOwn()
             // Stops for the request being given up, and goes home with the
             // planner as it came.
             let watched = agent.planner.stopsWhenTaskIsCancelled

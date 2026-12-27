@@ -175,6 +175,65 @@ final class WatchCrowd {
     }
 }
 
+// MARK: - One list of actions, read by several threads
+
+/// `searches` searches of `problem` on each of `tasks` tasks at once, every
+/// one of them over the same array of actions: what several workers do when
+/// they plan for agents of one kind. Returns the lengths of the plans,
+/// added up, with -1 for a search that found none.
+func plansAtOnce<Action: GOAPAction>(
+    _ problem: Problem<Action>, planner: GOAPPlanner<Action.State>, tasks: Int, searches: Int
+) -> Int {
+    blocking {
+        await withTaskGroup(of: Int.self) { group in
+            for _ in 0..<tasks {
+                group.addTask(priority: .userInitiated) {
+                    var sum = 0
+                    for _ in 0..<searches {
+                        sum &+= planner.plan(from: problem.start, goal: problem.goal, actions: problem.actions)?.count ?? -1
+                    }
+                    return sum
+                }
+            }
+            var total = 0
+            for await sum in group { total &+= sum }
+            return total
+        }
+    }
+}
+
+/// The search of `Domains.exhaustive` — 1024 states expanded to find that
+/// there is no plan, a handful of actions offered in each — run on one, two
+/// and four tasks at once over one array of actions. Few actions a state
+/// is where sharing shows: whatever a search does once for every state it
+/// expands is then a large part of what the state costs.
+func addSharedListBenchmarks(to registry: inout Registry) {
+    registry.group(
+        "threads",
+        "the same search on several tasks at once, all reading one array of actions: what each search then takes"
+    )
+    let flat = Domains.exhaustive.flat
+    let rich = Domains.exhaustive.rich(Flags11.self)
+    let flatPlanner = GOAPPlanner<BooleanWorldState>(checksReachability: false)
+    let richPlanner = GOAPPlanner<RichWorldState<Flags11>>(checksReachability: false)
+    for tasks in [1, 2, 4] {
+        let variant = tasks == 1 ? "1 task" : "\(tasks) tasks at once"
+        registry.add("threads", "1024 states searched over a shared list, Boolean", variant: variant, unit: "search each",
+                     minimumIterations: 16, check: {
+            let found = plansAtOnce(flat, planner: flatPlanner, tasks: tasks, searches: 3)
+            return found == -3 * tasks ? nil : "a plan was found where there is none"
+        }) { n in plansAtOnce(flat, planner: flatPlanner, tasks: tasks, searches: n) }
+    }
+    for tasks in [1, 2, 4] {
+        let variant = tasks == 1 ? "1 task" : "\(tasks) tasks at once"
+        registry.add("threads", "1024 states searched over a shared list, Rich", variant: variant, unit: "search each",
+                     minimumIterations: 16, check: {
+            let found = plansAtOnce(rich, planner: richPlanner, tasks: tasks, searches: 3)
+            return found == -3 * tasks ? nil : "a plan was found where there is none"
+        }) { n in plansAtOnce(rich, planner: richPlanner, tasks: tasks, searches: n) }
+    }
+}
+
 func addSchedulerBenchmarks(to registry: inout Registry) {
     registry.group(
         "scheduler",

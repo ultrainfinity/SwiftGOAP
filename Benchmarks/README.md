@@ -1,6 +1,6 @@
 # SwiftGOAP benchmarks
 
-A suite that times the library where its users spend time: single operations on a state, planning, choosing between goals, hierarchies and the sub-plan cache, following a plan, the agent, a crowd of agents, and the scheduler that plans for a crowd on other threads. It is a package of its own, so the library's manifest stays free of executables and of Foundation.
+A suite that times the library where its users spend time: single operations on a state, planning, choosing between goals, hierarchies and the sub-plan cache, following a plan, the agent, a crowd of agents, the scheduler that plans for a crowd on other threads, and searches on several threads over one list of actions. It is a package of its own, so the library's manifest stays free of executables and of Foundation.
 
 ```bash
 swift run -c release --package-path Benchmarks
@@ -56,7 +56,7 @@ How well this works was measured on the machine the suite was developed on (an A
 
 ## Does the library still do the same work?
 
-A timing needs a quiet machine of your own, and a shared CI runner is neither. What a search *does* needs no such thing. How many nodes it expands, how often the sub-plan cache answers, how many times an agent searches: these come out the same on every machine, in a debug build and a release one, with a fixed hash seed or a random one. `Benchmarks/counters.txt` records them for 56 of the 84 benchmarks, 323 counts in all, and CI compares every pull request with it on macOS and on Linux.
+A timing needs a quiet machine of your own, and a shared CI runner is neither. What a search *does* needs no such thing. How many nodes it expands, how often the sub-plan cache answers, how many times an agent searches: these come out the same on every machine, in a debug build and a release one, with a fixed hash seed or a random one. `Benchmarks/counters.txt` records them for 59 of the 94 benchmarks, 340 counts in all, and CI compares every pull request with it on macOS and on Linux.
 
 ```bash
 swift run --package-path Benchmarks SwiftGOAPBenchmarks --check-counters Benchmarks/counters.txt   # exit status 1 if any count differs
@@ -79,7 +79,7 @@ The check wants every count equal. One that went down fails it as one that went 
 | `crowd` | Over 128 frames of a new crowd: searches, patrols finished, guards stuck, and updates that left a guard with an action. |
 | `scheduler` | For a request: of 1000 made for 400 ids, how many were delivered, how many given up, and how many answers are to the latest request for their id. For the crowd, over 128 frames of 200 guards: the same counts as `crowd`, at home and through the scheduler — which have to be equal — and how many guards were sent. |
 
-The `harness`, `state` and `following` groups have nothing counted: one operation on a state does the same work however it is written.
+The `harness`, `state` and `following` groups have nothing counted: one operation on a state does the same work however it is written. Nor has `threads`, whose search is the one `planning` already counts.
 
 What this does not see is work that changed without its count changing: a node that costs twice as much to expand is still one node. That is what the timings are for. And a hierarchical plan carries no statistics of the searches behind it, so the `hierarchy` and `sub-plan cache` rows count the plans found and what the cache was asked, not the nodes expanded on the way.
 
@@ -150,7 +150,7 @@ Each round is taken by a newly started copy of the program. Where a process's me
 
 **One hash seed is one layout of every table.** The fixed seed makes runs of the same code agree. A change that alters the order of insertions or the size of a table gets a different layout, which can show as a difference of a few percent that another seed would not show. If a small change in a benchmark of the sub-plan cache or the agent is surprising, measure both sides a few times with `--random-hashing`. A plain search is not affected: its table of states is its own, and the two built-in states hash for it the same in every process — but for a `RichWorldState` with text in it, since a string's part in that hash comes from its `hashValue`.
 
-**What is not measured at all.** Allocations, the slowest single call rather than the typical one, memory use, and domains of hundreds of actions. Planning on several threads is measured only through `GOAPPlanScheduler`, on three workers; how it grows with more is not.
+**What is not measured at all.** Allocations, the slowest single call rather than the typical one, memory use, and domains of hundreds of actions. Planning on several threads is measured on up to four tasks, and through `GOAPPlanScheduler` on three workers; how it grows with more is not.
 
 The suite does not pin the process to a core or control frequency scaling. Four runs of the same build differed by 1.6% on the typical benchmark and by 8.5% on the worst (measured when the suite had 66 benchmarks). Numbers from different machines or compilers are not comparable; ratios within one run mostly are.
 
@@ -170,5 +170,6 @@ The suite does not pin the process to a core or control frequency scaling. Four 
 | `agent` | `GOAPAgent.update` when nothing changes (on both representations), when an unrelated fact changes, and with a goal that has no plan under two retry intervals; a whole errand on both representations; `setGoals` with moving priorities. |
 | `crowd` | One frame for 100, 500 and 2000 agents on patrol, each shown its own world and updated: one in four finds its step done, one in four sees an unrelated fact change, two see nothing new, and one in forty plans its next round. |
 | `scheduler` | `GOAPPlanScheduler` on three workers. What a request costs from asking to the answer when its work takes no time. Then one frame for 2000 guards whose patrol takes a search of 800 states: every guard searching in its update; updated without searching, sent to the scheduler and waited for; and the same with the waiting left out of the time, which is what the frame's own thread spends. |
+| `threads` | The search of 1024 states with no plan, on one task and on each of two and four tasks at once, all reading one array of actions, on both representations. The ratio to the first row says what sharing the list costs. Each sample starts its tasks and waits for them, which is a few microseconds spread over at least sixteen searches. On a machine with fewer than four cores free the last row measures the shortage of cores. The facts are all yes or no, on `RichWorldState` too: numbers there are kept in storage that searches from copies of one start state share, which these rows do not show. |
 
 To add one, register it in the file for its group with `registry.add(group, name, variant:unit:expansions:counters:check:)`: a closure taking the iteration count and returning a checksum, a `check` returning `nil` when the scenario does what its name says, and, for a search, `expansions` returning how many nodes one iteration expands. Where the scenario does work that can be counted, give it `counters` as well: a closure returning `[Count]`, made on a scenario of its own so that it leaves alone whatever the timed loop keeps from batch to batch. Then write `Benchmarks/counters.txt` afresh, or CI will say the new benchmark is not in the file.

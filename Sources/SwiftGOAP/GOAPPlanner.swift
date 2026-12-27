@@ -433,34 +433,21 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             return names
         }
 
-        while let index = frontier.dequeue() {
-            // Stale frontier entries get skipped here — we already finalized
-            // this state (or a strictly cheaper path to it) on a prior dequeue.
-            if table.nodes[index].isClosed { continue }
-            table.nodes[index].isClosed = true
-
-            let current = table.nodes[index].state
-            if current.satisfies(goal) {
-                return report(.success(Self.path(to: index, nodes: table.nodes, fixed: fixed, lists: lists)))
-            }
-
-            if expanded >= maxNodes { return report(.failure(.nodeLimitReached)) }
-            stop.countdown &-= 1
-            if stop.countdown <= 0, let reason = stop.look() { return report(.failure(reason)) }
-            expanded += 1
-
-            let currentG = table.nodes[index].cost
+        // Offers `current`, the state numbered `index` and reached at
+        // `currentG`, every action of `actions`, and files the states they
+        // lead to. Returns whether any was new or reached more cheaply.
+        //
+        // The list is handed in and only read: a search holds one reference
+        // to the list it was given for as long as it runs and, in an
+        // optimised build, takes no other (the language does not promise it;
+        // the `threads` benchmarks show it). Taking one for each state
+        // expanded was a count written at every expansion — by every thread
+        // at once, where several threads search over one array of actions.
+        let isFixed = fixed != nil
+        func expand(
+            _ current: State, at index: Int, cost currentG: Int, over actions: [Action], list: UInt32
+        ) -> Bool {
             let parent = UInt32(truncatingIfNeeded: index)
-            let actions: [Action]
-            let list: UInt32
-            if let fixed {
-                actions = fixed
-                list = 0
-            } else {
-                actions = actionsFor(current)
-                list = UInt32(lists.count)
-                lists.append(actions)
-            }
             // Whether a node has taken a step from this list.
             var taken = false
 
@@ -469,7 +456,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             for position in actions.indices {
                 let applies = current.satisfies(actions[position].preconditions)
                 if trackingActions {
-                    if fixed != nil {
+                    if isFixed {
                         if applies { appliedPlaces[position] = true }
                     } else {
                         let name = actions[position].name
@@ -552,9 +539,36 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                     nearestCost = tentativeG
                 }
             }
+            return taken
+        }
 
-            // Nothing refers to a list no step was taken from.
-            if fixed == nil && !taken { lists.removeLast() }
+        while let index = frontier.dequeue() {
+            // Stale frontier entries get skipped here — we already finalized
+            // this state (or a strictly cheaper path to it) on a prior dequeue.
+            if table.nodes[index].isClosed { continue }
+            table.nodes[index].isClosed = true
+
+            let current = table.nodes[index].state
+            if current.satisfies(goal) {
+                return report(.success(Self.path(to: index, nodes: table.nodes, fixed: fixed, lists: lists)))
+            }
+
+            if expanded >= maxNodes { return report(.failure(.nodeLimitReached)) }
+            stop.countdown &-= 1
+            if stop.countdown <= 0, let reason = stop.look() { return report(.failure(reason)) }
+            expanded += 1
+
+            let currentG = table.nodes[index].cost
+            if let fixed {
+                _ = expand(current, at: index, cost: currentG, over: fixed, list: 0)
+            } else {
+                let actions = actionsFor(current)
+                lists.append(actions)
+                // Nothing refers to a list no step was taken from.
+                if !expand(current, at: index, cost: currentG, over: actions, list: UInt32(lists.count - 1)) {
+                    lists.removeLast()
+                }
+            }
         }
 
         return report(.failure(.unreachable))

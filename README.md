@@ -17,7 +17,7 @@ That means you can change the world, add new actions, or shift the agent's goals
 - **Sendable everywhere.** All public types conform to `Sendable` — ready for Swift 6 strict concurrency.
 - **Two world-state representations.**
   - `BooleanWorldState` — 64 boolean facts in a single `UInt64`. O(1) compares, O(1) updates, ideal for performance-critical agents.
-  - `RichWorldState<Fact>` — booleans, numbers and strings over a list of facts you declare as an enum, with numeric conditions (`>=`, `<`, etc.) and effects (`add`, `subtract`). Boolean facts cost a bit each, and planning takes 1.7–2.1 times what it does on `BooleanWorldState`.
+  - `RichWorldState<Fact>` — booleans, numbers and strings over a list of facts you declare as an enum, with numeric conditions (`>=`, `<`, etc.) and effects (`add`, `subtract`). Boolean facts cost a bit each, and planning takes 1.6–2.4 times what it does on `BooleanWorldState`.
 - **A\* planner** that looks for the cheapest plan, with a closed set, re-opening on a better path and a configurable expansion cap. (The one caveat to "cheapest" is in [Performance notes](#performance-notes).)
 - **Hierarchical planning.** Composite actions (`GOAPSubPlanner`) that are an action and a planner at once — a single step at the top level, a sub-plan of `GOAPTask` children beneath, with the sub-goal defaulting to the composite's own `effects`. Expand lazily with `refine` as execution reaches each composite, or the whole tree up front with `planHierarchically` — optionally through a `GOAPSubPlanCache`, so that agents meeting the same sub-problem do not search it twice.
 - **Crowds off the main thread.** `GOAPPlanScheduler` runs searches on background tasks, a few at a time and the most pressing first; a newer request for an agent takes the older one's place, and a request that was given up is told to stop and not answered. An agent can be updated without searching and sent there for the rest.
@@ -331,7 +331,7 @@ for answer in await scheduler.drainCompleted() {
 }
 ```
 
-`submit` returns at once and can be called from a frame's update. Requests wait by priority; one for an agent that already has a request takes its place, and the older one is told to stop and not answered. The update on the worker is the rest of the one at home: together they leave the agent where a single update that searched would have — the same goal, the same plan, the same step — a frame or two later, and nothing is begun on a guess meanwhile. A plain search can be sent the same way (`submitSearch`), and so can any work of your own, with a `GOAPSubPlanCache` kept by each worker if it wants one. On an Apple M4 with three workers, a frame for 2000 agents whose plans take 800 states to find costs the game's thread 0.9 ms, against 2.9 ms with every agent searching for itself. The article [Scaling to Crowds](Sources/SwiftGOAP/SwiftGOAP.docc/ScalingToCrowds.md) has the rest: what to try first, how many workers, and what a request costs.
+`submit` returns at once and can be called from a frame's update. Requests wait by priority; one for an agent that already has a request takes its place, and the older one is told to stop and not answered. The update on the worker is the rest of the one at home: together they leave the agent where a single update that searched would have — the same goal, the same plan, the same step — a frame or two later, and nothing is begun on a guess meanwhile. A plain search can be sent the same way (`submitSearch`), and so can any work of your own, with a `GOAPSubPlanCache` kept by each worker if it wants one. On an Apple M4 with three workers, a frame for 2000 agents whose plans take 800 states to find costs the game's thread 0.9 ms, against 2.7 ms with every agent searching for itself. The article [Scaling to Crowds](Sources/SwiftGOAP/SwiftGOAP.docc/ScalingToCrowds.md) has the rest: what to try first, how many workers, and what a request costs.
 
 ## Hierarchical planning
 
@@ -443,7 +443,7 @@ The repository carries a benchmark suite as a package of its own:
 swift run -c release --package-path Benchmarks
 ```
 
-It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent, a crowd of agents and the scheduler — 88 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. It also counts what the scenarios do — nodes expanded, answers from the cache, searches an agent makes — and CI compares those counts with `Benchmarks/counters.txt` on every pull request, since unlike a timing they are the same on every machine. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
+It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent, a crowd of agents, the scheduler and searches on several threads at once — 94 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. It also counts what the scenarios do — nodes expanded, answers from the cache, searches an agent makes — and CI compares those counts with `Benchmarks/counters.txt` on every pull request, since unlike a timing they are the same on every machine. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
 
 A selection from an Apple M4 (ordinary release build, Swift 6, medians):
 
@@ -454,25 +454,25 @@ A selection from an Apple M4 (ordinary release build, Swift 6, medians):
 | `heuristicDistance`, 4 conditions | 1.9 ns | 3.8 ns | 2.0× |
 | `searchHash`, what a search hashes a state with | 2.0 ns | 3.6 ns | 1.8× |
 | `hashValue`, what a dictionary would | 16 ns | 16 ns | 1.0× |
-| plan, 3 steps of 5 actions | 0.30 µs | 0.51 µs | 1.7× |
-| plan, chain of 10 steps | 0.45 µs | 0.91 µs | 2.0× |
-| plan, chain of 20 steps | 0.91 µs | 1.8 µs | 2.0× |
-| plan, 1 step of 30 actions, state of 16 facts | 0.44 µs | 0.84 µs | 1.9× |
-| the same, state of 64 facts | 0.43 µs | 0.83 µs | 1.9× |
-| the same, state of 200 facts | — | 0.93 µs | |
-| plan, 8 steps of 72 actions, state of 40 facts | 66 µs | 134 µs | 2.0× |
-| no plan for a goal nothing delivers: ruled out beforehand | 7 ns | 35 ns | 5× |
-| the same with the check off: all 1024 states searched | 52 µs | 89 µs | 1.7× |
-| 20 random problems, 17 of them ruled out beforehand | 63 µs | 135 µs | 2.1× |
+| plan, 3 steps of 5 actions | 0.27 µs | 0.44 µs | 1.6× |
+| plan, chain of 10 steps | 0.39 µs | 0.77 µs | 2.0× |
+| plan, chain of 20 steps | 0.71 µs | 1.5 µs | 2.0× |
+| plan, 1 step of 30 actions, state of 16 facts | 0.44 µs | 0.76 µs | 1.7× |
+| the same, state of 64 facts | 0.44 µs | 0.75 µs | 1.7× |
+| the same, state of 200 facts | — | 0.87 µs | |
+| plan, 8 steps of 72 actions, state of 40 facts | 58 µs | 124 µs | 2.1× |
+| no plan for a goal nothing delivers: ruled out beforehand | 7 ns | 34 ns | 5× |
+| the same with the check off: all 1024 states searched | 40 µs | 72 µs | 1.8× |
+| 20 random problems, 17 of them ruled out beforehand | 49 µs | 117 µs | 2.4× |
 
 The single operations are timed through the `WorldState` protocol, as generic code that has not been compiled for the state reaches them. The planner is compiled for your state, and there the `BooleanWorldState` operations cost 0.5–0.7 ns. The `RichWorldState` columns are boolean facts, so that the two can be set side by side; numbers follow.
 
 | | |
 |---|---:|
-| `RichWorldState`: a trader's errand, 8 steps over 30 flags and 6 numbers | 38 µs |
-| `RichWorldState`: crafting three tools, every step arithmetic | 13 µs |
-| choosing among 8 goals by utility, 8 searches | 3.2 µs |
-| 20 random problems with every search made, and with `search` | 0.98 ms, 1.08 ms |
+| `RichWorldState`: a trader's errand, 8 steps over 30 flags and 6 numbers | 36 µs |
+| `RichWorldState`: crafting three tools, every step arithmetic | 12 µs |
+| choosing among 8 goals by utility, 8 searches | 3.1 µs |
+| 20 random problems with every search made, and with `search` | 0.85 ms, 0.94 ms |
 | hierarchical plan, two nested sub-planners | 3.7 µs |
 | the same with recovery, through a cache keyed by relevant facts | 2.5 µs |
 | that on a `RichWorldState` of flags: without a cache, and with one | 4.8 µs, 3.1 µs |
@@ -481,20 +481,22 @@ The single operations are timed through the `WorldState` protocol, as generic co
 | agent errand, 10 actions from first update to goal | 6.3 µs |
 | one frame for 2000 patrolling agents, every one updated | 0.77 ms |
 | a scheduled request, from asking to the answer | 7 µs |
-| one frame for 2000 agents whose searches take 800 states: searched at home, and sent to a scheduler | 2.9 ms, 0.9 ms |
+| one frame for 2000 agents whose searches take 800 states: searched at home, and sent to a scheduler | 2.7 ms, 0.9 ms |
+| a search of 1024 states alone, and on each of four threads at once over one list of actions | 40 µs, 43 µs |
 
 What the numbers say:
 
 1. **An operation on a state is a few nanoseconds on either representation.**
-2. **A plan on `RichWorldState` takes 1.7 to 2.1 times what it does on `BooleanWorldState`**, and that barely grows with the state: a boolean fact is a bit, so the same search over 200 facts takes 0.93 µs against 0.84 µs over 16. Numbers cost more than booleans, since a state that changes one takes storage of its own.
+2. **A plan on `RichWorldState` takes 1.6 to 2.4 times what it does on `BooleanWorldState`**, and that barely grows with the state: a boolean fact is a bit, so the same search over 200 facts takes 0.87 µs against 0.76 µs over 16. Numbers cost more than booleans, since a state that changes one takes storage of its own.
 3. **Nothing has to be switched on to get these numbers.** The hot paths are `@inlinable`, so an ordinary release build compiles the planner and the agent for your types.
 4. **A crowd is cheap.** A frame for 2000 agents on patrol — one in four finishing a step, one in four seeing something change, one in forty planning — takes under a millisecond: less than half a microsecond an agent.
 5. **The sub-plan cache takes nearly four tenths off a hierarchical plan when keyed by the facts its sub-planners read**, and makes it twice as slow when keyed by the whole state for a crowd in which no state recurs.
 6. **A search spends its time on your states and actions, not on its own bookkeeping.** It hashes a state once, with a hash that costs what the state's other operations do, and `search` gives its report for the price of the search.
-7. **A goal nothing can bring about costs nanoseconds, not a search.** `plan` goes through the actions once, sees that the facts rule the goal out, and returns: 7 ns where searching the 1024 states the actions reach takes 52 µs. On the random problems, where 17 goals of 20 are of that kind, it is 15 times faster for it.
-8. **The searching can leave the frame's thread.** Where a frame for 2000 agents spends two thirds of its 2.9 ms on searches of 800 states, sending those to a `GOAPPlanScheduler` leaves the game's thread 0.9 ms of it, and three workers have the searches done within 1.1 ms of the frame's start. A request costs 7 µs on top of its search, about what a search of 150 states takes, so smaller searches are better made at home.
+7. **A goal nothing can bring about costs nanoseconds, not a search.** `plan` goes through the actions once, sees that the facts rule the goal out, and returns: 7 ns where searching the 1024 states the actions reach takes 40 µs. On the random problems, where 17 goals of 20 are of that kind, it is 17 times faster for it.
+8. **The searching can leave the frame's thread.** Where a frame for 2000 agents spends two thirds of its 2.7 ms on searches of 800 states, sending those to a `GOAPPlanScheduler` leaves the game's thread 0.9 ms of it, and three workers have the searches done within 1.0 ms of the frame's start. A request costs 7 µs on top of its search, about what a search of 150 states takes, so smaller searches are better made at home.
+9. **Threads can share one list of actions.** A search holds the list it was given and takes nothing more from it, so four searches at once over one list take about 8% longer each than one alone — where they used to take eight times as long, each state expanded having written to a count in the shared array. A closure that hands out one and the same array still does that; give the list. And searches that start from copies of one `RichWorldState` with numbers in it share the storage of those numbers, and take about twice as long each: see *Scaling to Crowds*.
 
-Pick `BooleanWorldState` when your facts are all boolean and there are at most 64 of them. Pick `RichWorldState` when you need numbers (health, ammunition, resources), names, or more facts than that; a plan then takes 1.7 to 2.1 times as long.
+Pick `BooleanWorldState` when your facts are all boolean and there are at most 64 of them. Pick `RichWorldState` when you need numbers (health, ammunition, resources), names, or more facts than that; a plan then takes 1.6 to 2.4 times as long.
 
 ## Why this exists
 
