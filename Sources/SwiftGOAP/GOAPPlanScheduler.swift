@@ -5,8 +5,10 @@
 /// are places to start; any `Int` will do — the distance to the player,
 /// negated, say.
 public struct GOAPPlanPriority: RawRepresentable, Comparable, Hashable, Sendable {
+    /// The priority as a number: the higher, the sooner.
     public var rawValue: Int
 
+    /// A priority of your own, anywhere among or beyond the four named.
     public init(rawValue: Int) {
         self.rawValue = rawValue
     }
@@ -20,6 +22,7 @@ public struct GOAPPlanPriority: RawRepresentable, Comparable, Hashable, Sendable
     /// For whoever cannot wait — in a fight, on screen: 200.
     public static let urgent = GOAPPlanPriority(rawValue: 200)
 
+    /// Priorities compare as their numbers do.
     public static func < (left: GOAPPlanPriority, right: GOAPPlanPriority) -> Bool {
         left.rawValue < right.rawValue
     }
@@ -96,6 +99,8 @@ public struct GOAPAgentTurn<Action: GOAPAction>: Sendable {
     /// What the update said to stop, begin and carry on with.
     public let update: GOAPAgentUpdate<Action>
 
+    /// A turn made by work of your own: an agent, and what its update said.
+    /// `GOAPPlanScheduler.submitUpdate` makes the ones it answers with.
     public init(agent: GOAPAgent<Action>, update: GOAPAgentUpdate<Action>) {
         self.agent = agent
         self.update = update

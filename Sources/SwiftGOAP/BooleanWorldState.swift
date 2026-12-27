@@ -201,6 +201,9 @@ extension BooleanWorldState {
         return Reachability(mayBeTrue: mayBeTrue, mayBeFalse: mayBeFalse)
     }
 
+    /// Whether every fact `conditions` wants true could come to be true,
+    /// and every fact it wants false could pass for false. Each fact is
+    /// asked about by itself, so `true` promises nothing.
     @inlinable
     public static func mayHold(_ conditions: BooleanWorldState, in reachability: Reachability) -> Bool {
         conditions._bits & ~reachability.mayBeTrue == 0

@@ -119,6 +119,8 @@ Failure comes back as a ``GOAPHierarchyError``:
 - `.inconsistent(after:depth:)` — a sub-plan left the level in a state its remaining steps can't run from: a later step's preconditions, or the level's own goal, no longer hold. `after` names the sub-planner whose expansion first made the rest of the level unworkable, which is not always the step right before the one that failed.
 - `.depthExceeded(subPlanner:depth:)` — expanding that sub-planner would nest deeper than `maxDepth`; `depth` is the level its sub-plan would have been at.
 - `.nodeLimitReached(subPlanner:depth:)` — a search stopped at `maxNodes` expansions, so whether a plan exists is unknown. `subPlanner` is `nil` when it was the top-level search. The limit applies to each search separately: one per level, plus one per recovery attempt.
+- `.timeLimitReached(subPlanner:depth:)` — the time the planner was given for the call ran out (``GOAPPlanner/timeBudget``), so whether a plan exists is unknown. The time is for the whole call: every level and every recovery attempt share it. `subPlanner` and `depth` say which search was running when it ran out.
+- `.cancelled(subPlanner:depth:)` — the planner was told to stop (``GOAPPlanner/shouldStop``, ``GOAPPlanner/stopsWhenTaskIsCancelled``). Whether a plan exists is unknown.
 
 ## Recovering from a failed expansion
 

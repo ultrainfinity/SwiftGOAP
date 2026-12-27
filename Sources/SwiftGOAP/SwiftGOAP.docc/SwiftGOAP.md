@@ -12,7 +12,11 @@ Composite actions extend the same model to whole hierarchies: a `GOAPSubPlanner`
 
 Finding a plan is half of it. ``GOAPAgent`` runs plans: each frame you hand it the world as you observe it, and it says which action to stop, which to begin and which to carry on with — following the plan as the world moves, switching goals, routing around actions that failed. See <doc:RunningAnAgent>.
 
-When there is no plan, `search(from:goal:actions:)` returns a ``GOAPSearchReport`` that says why: whether the goal cannot be reached or the node limit was hit, how near the actions get, and which of them never applied.
+When there is no plan, `search(from:goal:actions:)` returns a ``GOAPSearchReport`` that says why: whether the goal cannot be reached or the node limit was hit, how near the actions get, and which of them never applied. A planner can be given a time for each call, or told to stop: ``GOAPPlanner/timeBudget``, ``GOAPPlanner/shouldStop``.
+
+Where a crowd's searches are more than a frame can afford, a ``GOAPPlanScheduler`` runs them on background tasks. See <doc:ScalingToCrowds>.
+
+Coming from 0.2: <doc:MigratingTo0.3>.
 
 ## Quick start
 
@@ -39,6 +43,13 @@ The returned ``GOAPPlan`` carries the action sequence, total cost, and the traje
 
 ## Topics
 
+### Essentials
+
+- <doc:RunningAnAgent>
+- <doc:HierarchicalPlanning>
+- <doc:ScalingToCrowds>
+- <doc:MigratingTo0.3>
+
 ### World state
 
 - ``WorldState``
@@ -64,7 +75,6 @@ The returned ``GOAPPlan`` carries the action sequence, total cost, and the traje
 
 ### Crowds
 
-- <doc:ScalingToCrowds>
 - ``GOAPPlanScheduler``
 - ``GOAPPlanPriority``
 - ``GOAPPlanWorker``
@@ -72,7 +82,6 @@ The returned ``GOAPPlan`` carries the action sequence, total cost, and the traje
 
 ### Running plans
 
-- <doc:RunningAnAgent>
 - ``GOAPAgent``
 - ``GOAPAgentUpdate``
 - ``GOAPActionEnd``
@@ -100,7 +109,6 @@ The returned ``GOAPPlan`` carries the action sequence, total cost, and the traje
 - ``GOAPHierarchyRecovery``
 - ``GOAPSubPlanCache``
 - ``PinnableWorldState``
-- <doc:HierarchicalPlanning>
 
 ### Supporting
 

@@ -100,19 +100,27 @@ public protocol WorldState: Hashable, Sendable {
 }
 
 extension WorldState where Reachability == Never {
+    /// The default: nothing is worked out, and `GOAPPlanner.plan` searches
+    /// for every goal.
     @inlinable
     public func reachability<Action: GOAPAction>(with actions: [Action]) -> Never? where Action.State == Self {
         nil
     }
 
+    /// The default, for a state type that works out no reachability. There
+    /// is never one to ask about, so this is never called.
     @inlinable
     public static func mayHold(_ conditions: Conditions, in reachability: Never) -> Bool {}
 }
 
 extension WorldState {
+    /// The default: `hashValue`, which is right for any state and costs a
+    /// call to `Hasher`.
     @inlinable
     public var searchHash: UInt64 { UInt64(truncatingIfNeeded: hashValue) }
 
+    /// The default: the state as it is, which is right for a state that
+    /// refers to nothing.
     @inlinable
     public func unshared() -> Self { self }
 }

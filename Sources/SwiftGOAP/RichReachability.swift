@@ -380,6 +380,9 @@ extension RichWorldState {
         return reachability
     }
 
+    /// Whether each condition could be met by something its fact could
+    /// come to hold. Each fact is asked about by itself, so `true`
+    /// promises nothing.
     @inlinable
     public static func mayHold(_ conditions: RichConditions<Fact>, in reachability: Reachability) -> Bool {
         reachability.admits(conditions)
