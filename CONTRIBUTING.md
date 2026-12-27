@@ -16,8 +16,9 @@ swift test
 ## Running tests
 
 ```bash
-swift test                                              # all 484 tests
-swift test --filter PropertyBasedTests                  # 300 random problems
+swift test                                              # all 491 tests
+swift test --filter FuzzTests                           # the randomised checks of planner, agent and hierarchies
+SWIFTGOAP_FUZZ_SEED=0x5eed SWIFTGOAP_FUZZ_ITERATIONS=5000 swift test --filter FuzzTests   # other problems, and more of them
 swift test --filter PerformanceTests                    # XCTMeasure baselines (macOS only)
 swift build -Xswiftc -strict-concurrency=complete       # strict-concurrency check, tests included
 swift package generate-documentation --target SwiftGOAP  # the DocC catalog builds without warnings
@@ -27,6 +28,29 @@ swift run --package-path Tests/NoFoundationLinkCheck     # a client without Foun
 ```
 
 The CI runs the full matrix on every PR — `macOS-15` + `swift:6.0` Linux container, both in debug and release. The Linux job also builds and runs `Tests/NoFoundationLinkCheck`, a client package that never imports Foundation: there such an executable links only the standard library, so a call into libm from SwiftGOAP shows up as a link error. The test target cannot show it, because XCTest brings Foundation along.
+
+### Randomised tests
+
+A number of tests draw their problems from a seeded generator: random actions and goals for the planner, compared with an exhaustive search of their own for the cheapest plan; a world that misbehaves under an agent; hierarchies of sub-planners; states and plans compared with the reference implementations kept in the test target. Each has a seed and a number of cases of its own, so a plain `swift test` runs the same problems on every machine, and CI is not left to chance.
+
+Two environment variables change what the tests built on `Fuzz` (`Tests/SwiftGOAPTests/Support/Fuzz.swift`) run on:
+
+- `SWIFTGOAP_FUZZ_ITERATIONS` — the number of cases each of them runs, in place of its own;
+- `SWIFTGOAP_FUZZ_SEED` — a seed, decimal or `0x…`, mixed with each test's own.
+
+A value that cannot be read (`abc`, `1e4`, `0` cases) stops the run with a message instead of quietly giving the usual short one; `_` between digits is allowed, as in `20_000`. The other seeded tests in the target keep to their own seeds whatever is set.
+
+When a case fails, the test adds one more failure that names the case and gives the command that runs exactly that again, with the seed and the count it was run on:
+
+```
+randomised case 412 of 5000 failed first. To run exactly this again: SWIFTGOAP_FUZZ_SEED=0x5eed SWIFTGOAP_FUZZ_ITERATIONS=5000 swift test --filter FuzzTests/testWhateverHappensAnAgentOnlyEverDoesWhatItCan
+```
+
+The command says `-c release` when that is how the tests were built. A case that stops the program instead of failing — the library does that for a cost below the least allowed, for one — leaves no such line; the test is then the last one the output shows as started, and the variables are the ones the run was given.
+
+Put that command in the bug report or the pull request. A change to the planner, the agent or a state type is worth a longer run on a few seeds before it is sent; a failure found that way is a real one, since nothing the tests assert depends on the seed. What does depend on it — how many of the cases had a plan, how many were out of reach — is checked only on a test's own seed and count.
+
+A new randomised test takes its cases from `Fuzz` in the same way: `let fuzz = Fuzz(self, seed:cases:)`, a copy of `fuzz.generator` to draw from, `fuzz.begin(index)` at the top of each case, `fuzz.finish()` after the last, and whatever it checks about the cases together inside `if fuzz.isStandard`. Without such a check a generator can drift into drawing nothing but trivial cases and the test will go on passing.
 
 ## Performance
 

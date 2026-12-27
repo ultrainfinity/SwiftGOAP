@@ -48,7 +48,8 @@ final class RichDifferentialTests: XCTestCase {
     }
 
     func testRandomProblemsGetTheSameAnswersFromBoth() {
-        var generator = PropertyBasedTests.SplitMix64(state: 0x51C4_D1FF)
+        let fuzz = Fuzz(self, seed: 0x51C4_D1FF, cases: 600)
+        var generator = fuzz.generator
         var plans = 0
         var steps = 0
         var longPlans = 0
@@ -56,7 +57,8 @@ final class RichDifferentialTests: XCTestCase {
         var gaveUp = 0
         var factsBeyondTheFirstWord = 0
 
-        for index in 0..<600 {
+        for index in 0..<fuzz.cases {
+            fuzz.begin(index)
             let problem = MixedProblem.random(&generator)
             let reference = problem.reference
             let library = problem.library
@@ -85,17 +87,19 @@ final class RichDifferentialTests: XCTestCase {
             }
             if problem.facts.contains(where: { $0 >= 64 }) { factsBeyondTheFirstWord += 1 }
         }
-
-        // The draw has to exercise all three endings, plans of some length,
-        // and facts that do not fit a single 64-bit word. The floors are
-        // well under what this seed gives, so another toolchain's way of
-        // drawing numbers does not trip them.
-        XCTAssertGreaterThan(plans, 60)
-        XCTAssertGreaterThan(steps, 120)
-        XCTAssertGreaterThan(longPlans, 10)
-        XCTAssertGreaterThan(unreachable, 20)
-        XCTAssertGreaterThan(gaveUp, 20)
-        XCTAssertGreaterThan(factsBeyondTheFirstWord, 400)
+        fuzz.finish()
+        if fuzz.isStandard {
+            // The draw has to exercise all three endings, plans of some length,
+            // and facts that do not fit a single 64-bit word. The floors are
+            // well under what this seed gives, so another toolchain's way of
+            // drawing numbers does not trip them.
+            XCTAssertGreaterThan(plans, 60)
+            XCTAssertGreaterThan(steps, 120)
+            XCTAssertGreaterThan(longPlans, 10)
+            XCTAssertGreaterThan(unreachable, 20)
+            XCTAssertGreaterThan(gaveUp, 20)
+            XCTAssertGreaterThan(factsBeyondTheFirstWord, 400)
+        }
     }
 
     // MARK: - Single operations

@@ -40,12 +40,14 @@ final class ReachabilityTests: XCTestCase {
     // MARK: - Nothing reachable is ruled out
 
     func testEveryStateTheActionsReachIsWithinWhatBooleanReachabilityAllows() {
-        var generator = Generator(state: 0x4EAC_4AB1E)
+        let fuzz = Fuzz(self, seed: 0x4EAC_4AB1E, cases: 500)
+        var generator = fuzz.generator
         var ruledOut = 0
         var planned = 0
         var searchedInVain = 0
 
-        for index in 0..<500 {
+        for index in 0..<fuzz.cases {
+            fuzz.begin(index)
             var problem = SearchTableTests.booleanProblem(index, &generator)
             // Every other problem starts with some of its facts unknown.
             if index % 2 == 1 {
@@ -59,7 +61,9 @@ final class ReachabilityTests: XCTestCase {
             guard let reachability = problem.start.reachability(with: actions) else {
                 return XCTFail("BooleanWorldState works its reachability out")
             }
-            let (states, complete) = reachable(from: problem.start, by: actions, limit: 20_000)
+            // The problems that lose facts have ten at most, each true, false
+            // or unknown; the others have twelve at most, all known.
+            let (states, complete) = reachable(from: problem.start, by: actions, limit: 59_049)
             XCTAssertTrue(complete, "problem \(index)")
 
             // A state is its own conditions: every fact it knows, as it is.
@@ -106,23 +110,27 @@ final class ReachabilityTests: XCTestCase {
                 )
             }
         }
-
-        // All three kinds, in numbers: goals with a plan, goals ruled out
-        // beforehand, and goals out of reach that only a search shows to be.
-        XCTAssertGreaterThan(planned, 100)
-        XCTAssertGreaterThan(ruledOut, 60)
-        XCTAssertGreaterThan(searchedInVain, 8)
+        fuzz.finish()
+        if fuzz.isStandard {
+            // All three kinds, in numbers: goals with a plan, goals ruled out
+            // beforehand, and goals out of reach that only a search shows to be.
+            XCTAssertGreaterThan(planned, 100)
+            XCTAssertGreaterThan(ruledOut, 60)
+            XCTAssertGreaterThan(searchedInVain, 8)
+        }
     }
 
     func testEveryStateTheActionsReachIsWithinWhatRichReachabilityAllows() {
         typealias Rich = RichWorldState<MixedFact>
-        var generator = Generator(state: 0x41C4_4EAC4)
+        let fuzz = Fuzz(self, seed: 0x41C4_4EAC4, cases: 400)
+        var generator = fuzz.generator
         var ruledOut = 0
         var planned = 0
         var statesSeen = 0
         var preconditionsMet = 0
 
-        for index in 0..<400 {
+        for index in 0..<fuzz.cases {
+            fuzz.begin(index)
             let problem = MixedProblem.random(&generator).library
             guard let reachability = problem.start.reachability(with: problem.actions) else {
                 return XCTFail("RichWorldState works its reachability out")
@@ -176,11 +184,13 @@ final class ReachabilityTests: XCTestCase {
                 XCTAssertEqual(checked.statistics.expandedNodes, 0, "problem \(index)")
             }
         }
-
-        XCTAssertGreaterThan(planned, 40)
-        XCTAssertGreaterThan(ruledOut, 100)
-        XCTAssertGreaterThan(statesSeen, 10_000)
-        XCTAssertGreaterThan(preconditionsMet, 10_000)
+        fuzz.finish()
+        if fuzz.isStandard {
+            XCTAssertGreaterThan(planned, 40)
+            XCTAssertGreaterThan(ruledOut, 100)
+            XCTAssertGreaterThan(statesSeen, 10_000)
+            XCTAssertGreaterThan(preconditionsMet, 10_000)
+        }
     }
 
     // MARK: - What a boolean fact could be
@@ -359,7 +369,8 @@ final class ReachabilityTests: XCTestCase {
     /// fact cannot — and all it reaches has to be within the reachability.
     func testEveryStateOfSmallNumericDomainsIsWithinWhatReachabilityAllows() {
         typealias Rich = RichWorldState<Ship>
-        var generator = Generator(state: 0x5417_D0CC)
+        let fuzz = Fuzz(self, seed: 0x5417_D0CC, cases: 1_500)
+        var generator = fuzz.generator
         let numbers: [Ship] = [.credits, .fuel, .cargo]
         let ports = ["Ceres", "Vesta", "Pallas", "Hygiea", "Juno", "Eros"]
 
@@ -408,7 +419,8 @@ final class ReachabilityTests: XCTestCase {
         var checks = 0
         var ruledOut = 0
         var addsToUnknownSkipped = 0
-        for index in 0..<1_500 {
+        for index in 0..<fuzz.cases {
+            fuzz.begin(index)
             var start: [Ship: StateValue] = [:]
             if Bool.random(using: &generator) { start[.docked] = .bool(Bool.random(using: &generator)) }
             if Bool.random(using: &generator) { start[.port] = .text(ports.randomElement(using: &generator)!) }
@@ -465,13 +477,15 @@ final class ReachabilityTests: XCTestCase {
             statesSeen += order.count
             if asked.contains(where: { !Rich.mayHold($0, in: reachability) }) { ruledOut += 1 }
         }
-
-        XCTAssertGreaterThan(statesSeen, 30_000)
-        XCTAssertGreaterThan(checks, 50_000)
-        // The check has to be worth something on these too, and the walk has
-        // to meet the additions that cannot be made.
-        XCTAssertGreaterThan(ruledOut, 300)
-        XCTAssertGreaterThan(addsToUnknownSkipped, 300)
+        fuzz.finish()
+        if fuzz.isStandard {
+            XCTAssertGreaterThan(statesSeen, 30_000)
+            XCTAssertGreaterThan(checks, 50_000)
+            // The check has to be worth something on these too, and the walk has
+            // to meet the additions that cannot be made.
+            XCTAssertGreaterThan(ruledOut, 300)
+            XCTAssertGreaterThan(addsToUnknownSkipped, 300)
+        }
     }
 
     /// Two strings can share a fingerprint. A fact with one value is then

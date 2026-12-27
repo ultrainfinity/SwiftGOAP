@@ -26,14 +26,16 @@ final class PropertyBasedTests: XCTestCase {
     }
 
     func testRandomBooleanProblemsProducedValidPlans() {
-        var rng = SplitMix64(state: 0xC0FFEE_BEEF_F00D)
+        let fuzz = Fuzz(self, seed: 0xC0FFEE_BEEF_F00D, cases: 300)
+        var rng = fuzz.generator
         let numFacts = 8
-        let iterations = 300
+        let iterations = fuzz.cases
 
         var plannedCount = 0
         var nilCount = 0
 
         for iteration in 0..<iterations {
+            fuzz.begin(iteration)
             // Build a random action set.
             let numActions = Int.random(in: 2...8, using: &rng)
             var actions: [BasicAction<BooleanWorldState>] = []
@@ -94,17 +96,19 @@ final class PropertyBasedTests: XCTestCase {
             // 4. totalCost matches replayed cost.
             XCTAssertEqual(plan.totalCost, replayedCost, "iteration \(iteration): totalCost mismatch")
         }
-
-        // Smoke check: we should have planned some non-trivial fraction of the
-        // problems. If everything returned nil, the generator is broken.
-        XCTAssertGreaterThan(
-            plannedCount, iterations / 5,
-            "too few problems planned (\(plannedCount)/\(iterations)) — generator may be too constrained"
-        )
-        XCTAssertGreaterThan(
-            nilCount, 0,
-            "no problems returned nil — generator may be too easy and not exercising the no-plan path"
-        )
+        fuzz.finish()
+        if fuzz.isStandard {
+            // Smoke check: we should have planned some non-trivial fraction of the
+            // problems. If everything returned nil, the generator is broken.
+            XCTAssertGreaterThan(
+                plannedCount, iterations / 5,
+                "too few problems planned (\(plannedCount)/\(iterations)) — generator may be too constrained"
+            )
+            XCTAssertGreaterThan(
+                nilCount, 0,
+                "no problems returned nil — generator may be too easy and not exercising the no-plan path"
+            )
+        }
     }
 
     /// Builds a partial `BooleanWorldState` with up to `maxBits` random
