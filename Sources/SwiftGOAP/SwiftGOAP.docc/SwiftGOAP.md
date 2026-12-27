@@ -62,6 +62,14 @@ The returned ``GOAPPlan`` carries the action sequence, total cost, and the traje
 - ``GOAPPlanner``
 - ``GoalSelectionStrategy``
 
+### Crowds
+
+- <doc:ScalingToCrowds>
+- ``GOAPPlanScheduler``
+- ``GOAPPlanPriority``
+- ``GOAPPlanWorker``
+- ``GOAPAgentTurn``
+
 ### Running plans
 
 - <doc:RunningAnAgent>

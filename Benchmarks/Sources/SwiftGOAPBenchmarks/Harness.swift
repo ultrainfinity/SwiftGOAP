@@ -182,16 +182,36 @@ struct Measurement: Codable {
 
 private let clock = ContinuousClock()
 
+/// Nanoseconds of the sample being taken that are not to be counted: see
+/// `offTheClock(_:)`. Only the thread taking the sample touches it.
+nonisolated(unsafe) private var uncounted: Double = 0
+
+private func nanoseconds(_ duration: Duration) -> Double {
+    let parts = duration.components
+    return Double(parts.seconds) * 1e9 + Double(parts.attoseconds) / 1e9
+}
+
+/// Runs `work` with the clock stopped: the time it takes is left out of the
+/// sample it is called from. For a benchmark of what one thread spends
+/// where part of the scenario is waiting for others — the wait has to
+/// happen for the scenario to go on, and is not what is being measured.
+func offTheClock<Value>(_ work: () -> Value) -> Value {
+    let start = clock.now
+    let value = work()
+    uncounted += nanoseconds(clock.now - start)
+    return value
+}
+
 /// Runs `n` iterations and returns how long they took, in nanoseconds, with
 /// the checksum they produced.
 @inline(never)
 private func time(_ benchmark: Benchmark, iterations n: Int) -> (nanoseconds: Double, checksum: Int) {
+    uncounted = 0
     let start = clock.now
     let checksum = benchmark.run(n)
     let elapsed = clock.now - start
     blackHole(checksum)
-    let parts = elapsed.components
-    return (Double(parts.seconds) * 1e9 + Double(parts.attoseconds) / 1e9, checksum)
+    return (max(0, nanoseconds(elapsed) - uncounted), checksum)
 }
 
 /// What one round is asked to do: for each benchmark named, so many samples

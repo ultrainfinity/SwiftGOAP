@@ -16,10 +16,11 @@ swift test
 ## Running tests
 
 ```bash
-swift test                                              # all 491 tests
+swift test                                              # all 532 tests
 swift test --filter FuzzTests                           # the randomised checks of planner, agent and hierarchies
 SWIFTGOAP_FUZZ_SEED=0x5eed SWIFTGOAP_FUZZ_ITERATIONS=5000 swift test --filter FuzzTests   # other problems, and more of them
 swift test --filter PerformanceTests                    # XCTMeasure baselines (macOS only)
+swift test --sanitize=thread --filter "PlanSchedulerTests|AgentDeferredSearchTests"   # the scheduler under the thread sanitizer
 swift build -Xswiftc -strict-concurrency=complete       # strict-concurrency check, tests included
 swift package generate-documentation --target SwiftGOAP  # the DocC catalog builds without warnings
 swift run --package-path Benchmarks SwiftGOAPBenchmarks --smoke   # every benchmark's scenario holds, and the measuring code works

@@ -17,7 +17,9 @@ public enum GOAPSearchFailure: Error, Equatable, Sendable {
 
     /// The search was told to stop: `GOAPPlanner.shouldStop` answered
     /// `true`, or the task it ran in was cancelled and the planner was
-    /// watching for that. Whether a plan exists is unknown.
+    /// watching for that. Whether a plan exists is unknown. It is also what
+    /// a `GOAPAgent` reports for a search it was asked to leave for later
+    /// (`update(observing:elapsed:searching:)`).
     case cancelled
 }
 

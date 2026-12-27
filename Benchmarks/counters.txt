@@ -442,3 +442,26 @@ crowd/one frame, every agent updated/2000 agents
   patrolsFinished 6350
   stuck 0
   updatesWithAnAction 234000
+
+scheduler/a request, from asking to the answer/work that takes no time
+  submitted 1000
+  delivered 400
+  givenUp 600
+  answersToTheLatestRequest 400
+
+scheduler/one frame for 2000 agents, searches of 800 states/every agent searching in its update
+  agents 200
+  frames 128
+  searches 830
+  patrolsFinished 635
+  stuck 0
+  updatesWithAnAction 24965
+
+scheduler/one frame for 2000 agents, searches of 800 states/searches sent to the scheduler and waited for
+  agents 200
+  frames 128
+  searches 830
+  patrolsFinished 635
+  stuck 0
+  updatesWithAnAction 24965
+  sentToTheScheduler 830

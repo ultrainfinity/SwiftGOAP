@@ -1,6 +1,6 @@
 # SwiftGOAP benchmarks
 
-A suite that times the library where its users spend time: single operations on a state, planning, choosing between goals, hierarchies and the sub-plan cache, following a plan, the agent, and a crowd of agents. It is a package of its own, so the library's manifest stays free of executables and of Foundation.
+A suite that times the library where its users spend time: single operations on a state, planning, choosing between goals, hierarchies and the sub-plan cache, following a plan, the agent, a crowd of agents, and the scheduler that plans for a crowd on other threads. It is a package of its own, so the library's manifest stays free of executables and of Foundation.
 
 ```bash
 swift run -c release --package-path Benchmarks
@@ -77,6 +77,7 @@ The check wants every count equal. One that went down fails it as one that went 
 | `sub-plan cache` | Over the first 2000 members of the crowd (6000 for the cache keyed by the whole state, so that it fills and evicts): the plans, and the cache's hits, negative hits, misses, rejections and evictions. |
 | `agent` | Over a thousand updates of a new agent: how many searches it made and on how many updates it had an action. For an errand, the actions carried out and the searches. |
 | `crowd` | Over 128 frames of a new crowd: searches, patrols finished, guards stuck, and updates that left a guard with an action. |
+| `scheduler` | For a request: of 1000 made for 400 ids, how many were delivered, how many given up, and how many answers are to the latest request for their id. For the crowd, over 128 frames of 200 guards: the same counts as `crowd`, at home and through the scheduler — which have to be equal — and how many guards were sent. |
 
 The `harness`, `state` and `following` groups have nothing counted: one operation on a state does the same work however it is written.
 
@@ -125,6 +126,8 @@ Timing code is easy to write and easy to get wrong. This is what the suite does 
 
 **The scenario does what its name says.** Before anything is timed, every benchmark checks itself: that the planner found a plan of the promised length, that both state representations expanded the same number of nodes on the same problem, that choosing a goal made the number of searches the benchmark's name states, that recovery rescued exactly the plans that fail without it, that a cached plan equals the uncached one, that the agent is in the state the benchmark is about. A benchmark of a planner that quietly returns `nil` is the fastest benchmark there is. A failed check stops the run.
 
+**Waiting for other threads can be left out.** One row of the `scheduler` group times what a single thread spends on a frame while workers do the searching. The frame has to wait for the workers before the next can begin, or the scenario would not be the same from sample to sample; `offTheClock` in `Harness.swift` takes that wait out of the sample. No other row uses it, and the row beside it times the same frames with the wait left in.
+
 **The same work every time.** Every scenario is generated from a fixed seed. Samples of one benchmark must return the same checksum, in every process that takes them; the report says so if they do not. And the suite restarts itself with `SWIFT_DETERMINISTIC_HASHING=1`: Swift otherwise seeds its hash tables differently in every process, which lays out every dictionary and set differently and moved the timings of a search by up to 13% from one launch to the next on the development machine. `--random-hashing` turns this off. (A search has since stopped keeping its states in those tables; the sub-plan cache, the agent and `search` over actions from a closure still use them.)
 
 **Samples of a sensible length.** For each benchmark the iteration count is raised until one batch takes about 10 ms, so that reading the clock is lost in the noise. A benchmark whose single iteration took longer than that would run one iteration a sample; none does now, the longest being a set of problems planned on `RichWorldState`, at about 1.3 ms. One benchmark is given longer samples: the cache keyed by the whole state needs about 50 ms to hold several of the evictions its cost comes in.
@@ -147,7 +150,7 @@ Each round is taken by a newly started copy of the program. Where a process's me
 
 **One hash seed is one layout of every table.** The fixed seed makes runs of the same code agree. A change that alters the order of insertions or the size of a table gets a different layout, which can show as a difference of a few percent that another seed would not show. If a small change in a benchmark of the sub-plan cache or the agent is surprising, measure both sides a few times with `--random-hashing`. A plain search is not affected: its table of states is its own, and the two built-in states hash for it the same in every process — but for a `RichWorldState` with text in it, since a string's part in that hash comes from its `hashValue`.
 
-**What is not measured at all.** Allocations, the slowest single call rather than the typical one, memory use, domains of hundreds of actions, and several agents planning at once on different threads.
+**What is not measured at all.** Allocations, the slowest single call rather than the typical one, memory use, and domains of hundreds of actions. Planning on several threads is measured only through `GOAPPlanScheduler`, on three workers; how it grows with more is not.
 
 The suite does not pin the process to a core or control frequency scaling. Four runs of the same build differed by 1.6% on the typical benchmark and by 8.5% on the worst (measured when the suite had 66 benchmarks). Numbers from different machines or compilers are not comparable; ratios within one run mostly are.
 
@@ -166,5 +169,6 @@ The suite does not pin the process to a core or control frequency scaling. Four 
 | `following` | `resumeIndex` where each step depends on the one before and where one action repeats, at 10 and 50 steps; `replayed`. |
 | `agent` | `GOAPAgent.update` when nothing changes (on both representations), when an unrelated fact changes, and with a goal that has no plan under two retry intervals; a whole errand on both representations; `setGoals` with moving priorities. |
 | `crowd` | One frame for 100, 500 and 2000 agents on patrol, each shown its own world and updated: one in four finds its step done, one in four sees an unrelated fact change, two see nothing new, and one in forty plans its next round. |
+| `scheduler` | `GOAPPlanScheduler` on three workers. What a request costs from asking to the answer when its work takes no time. Then one frame for 2000 guards whose patrol takes a search of 800 states: every guard searching in its update; updated without searching, sent to the scheduler and waited for; and the same with the waiting left out of the time, which is what the frame's own thread spends. |
 
 To add one, register it in the file for its group with `registry.add(group, name, variant:unit:expansions:counters:check:)`: a closure taking the iteration count and returning a checksum, a `check` returning `nil` when the scenario does what its name says, and, for a search, `expansions` returning how many nodes one iteration expands. Where the scenario does work that can be counted, give it `counters` as well: a closure returning `[Count]`, made on a scenario of its own so that it leaves alone whatever the timed loop keeps from batch to batch. Then write `Benchmarks/counters.txt` afresh, or CI will say the new benchmark is not in the file.

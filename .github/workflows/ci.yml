@@ -22,6 +22,9 @@ jobs:
       - name: Test
         run: swift test
 
+      - name: The scheduler under the thread sanitizer
+        run: swift test --sanitize=thread --filter "PlanSchedulerTests|AgentDeferredSearchTests"
+
       - name: Build under strict concurrency
         run: swift build -Xswiftc -strict-concurrency=complete
 

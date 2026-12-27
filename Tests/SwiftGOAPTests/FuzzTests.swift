@@ -425,6 +425,190 @@ final class FuzzTests: XCTestCase {
         }
     }
 
+    /// An agent whose updates do not search, each followed — where it left a
+    /// search undone — by one that may, with the same state and no time
+    /// passed: the way an agent is run when its searches are done on another
+    /// thread. After the two it has to stand exactly where an agent stands
+    /// that searched in the one update, and the first of the two must never
+    /// have searched.
+    ///
+    /// Everything an agent can be told is in it: actions that hold for a
+    /// time, failures, resets, goals and actions and strategy replaced
+    /// between updates, actions from a closure, a wait between searches,
+    /// and a planner that is told to stop every so often.
+    func testAnAgentThatLeavesItsSearchesForLaterEndsWhereOneThatSearchesAtOnceDoes() {
+        let fuzz = Fuzz(self, seed: 0x5EA2_C41A, cases: 800)
+        var generator = fuzz.generator
+        var decidedAlone = 0
+        var leftSearches = 0
+        var keptAPlanMeanwhile = 0
+        var waitedWithoutAPlan = 0
+        var answeredWithoutSearching = 0
+        var heldByInertia = 0
+        var begunAgain = 0
+        var failures = 0
+        var told = 0
+        var stoppedByThePlanner = 0
+
+        /// Says "stop" to every third look a planner takes, on a count of
+        /// its own: two agents that make the same searches in the same
+        /// order are stopped in the same places.
+        final class Looks: @unchecked Sendable {
+            var taken = 0
+            func stop() -> Bool {
+                taken += 1
+                return taken % 3 == 0
+            }
+        }
+
+        for index in 0..<fuzz.cases {
+            fuzz.begin(index)
+            let errand = Errand(&generator)
+            let strategy: GoalSelectionStrategy = Bool.random(using: &generator) ? .priority : .maxUtility
+            let policy = GOAPAgentPolicy(
+                failureCooldown: Bool.random(using: &generator) ? 0 : 3, maxFailureCooldown: 12,
+                retryInterval: Int.random(in: 0...3, using: &generator),
+                utilitySwitchMargin: Int.random(in: 0...2, using: &generator)
+            )
+            // What kind of case: 0 is an agent left to itself, the others
+            // each add one thing — a time actions hold for, actions from a
+            // closure, things said to the agent between updates, a planner
+            // that gets stopped.
+            let kind = index % 8
+            let span = kind == 1 ? Int.random(in: 1...3, using: &generator) : 0
+            let actions = errand.actions
+            var whole = kind == 2
+                ? Agent(goals: errand.goals, actionsFor: { _ in actions }, strategy: strategy, policy: policy)
+                : Agent(goals: errand.goals, actions: actions, strategy: strategy, policy: policy, inertia: { _ in span })
+            var split = whole
+            if kind == 7 {
+                let forWhole = Looks()
+                let forSplit = Looks()
+                whole.planner.shouldStop = { forWhole.stop() }
+                split.planner.shouldStop = { forSplit.stop() }
+            }
+            var world = errand.start
+            // Whether the agent has only ever had the errand's own goals and
+            // actions, and searches as soon as the world moves: then what
+            // it is doing can be checked against the errand.
+            let plain = kind == 0 && policy.retryInterval == 0
+            for tick in 0..<30 {
+                let at = "case \(index), update \(tick)"
+                let elapsed = Int.random(in: 0...2, using: &generator)
+                let expected = whole.update(observing: world, elapsed: elapsed)
+
+                let searches = split.diagnostics.searchCount
+                let first = split.update(observing: world, elapsed: elapsed, searching: false)
+                // It may have had answers that take no search — a goal the
+                // facts rule out — but expanded nothing for them.
+                if split.diagnostics.searchCount != searches {
+                    answeredWithoutSearching += 1
+                    XCTAssertEqual(split.diagnostics.lastSearch?.statistics.expandedNodes, 0, "\(at): an update that was not to search did")
+                    XCTAssertEqual(split.diagnostics.lastSearch?.failure, .unreachable, at)
+                }
+                var last = first
+                if split.hasUnansweredSearches {
+                    leftSearches += 1
+                    // What it could not decide it left as it was: the plan
+                    // it had, if that still stands, or none.
+                    if first.status == .running { keptAPlanMeanwhile += 1 } else { waitedWithoutAPlan += 1 }
+                    XCTAssertNotEqual(first.status, .idle, at)
+                    XCTAssertFalse(first.isHeldByInertia, at)
+                    XCTAssertEqual(split.diagnostics.unplannableGoals.last?.report.failure, .cancelled, at)
+                    last = split.update(observing: world, elapsed: 0)
+                    XCTAssertFalse(last.isHeldByInertia, "\(at): the rest of an update is not held for what its first part began")
+                    // An action let go for want of a plan and begun again.
+                    if let ended = first.ended, ended.action.name == last.started?.name { begunAgain += 1 }
+                } else {
+                    decidedAlone += 1
+                }
+                if expected.isHeldByInertia { heldByInertia += 1 }
+                // Nothing is left over, unless the planner was stopped — and
+                // then it was stopped for both.
+                XCTAssertEqual(split.hasUnansweredSearches, whole.hasUnansweredSearches, at)
+                if kind != 7 { XCTAssertFalse(split.hasUnansweredSearches, at) }
+                if whole.hasUnansweredSearches { stoppedByThePlanner += 1 }
+
+                XCTAssertEqual(last.status, expected.status, at)
+                XCTAssertEqual(last.current?.name, expected.current?.name, at)
+                XCTAssertEqual(last.goal?.name, expected.goal?.name, at)
+                XCTAssertEqual(last.isHeldByInertia, expected.isHeldByInertia, at)
+                XCTAssertEqual(last.search ?? first.search, expected.search, "\(at): why it searched")
+                XCTAssertEqual(split.time, whole.time, at)
+                XCTAssertEqual(split.plan?.actions.map(\.name), whole.plan?.actions.map(\.name), at)
+                XCTAssertEqual(split.stepIndex, whole.stepIndex, at)
+                XCTAssertEqual(split.diagnostics.searchCount, whole.diagnostics.searchCount, "\(at): searches")
+                XCTAssertEqual(split.diagnostics.bannedActions, whole.diagnostics.bannedActions, at)
+                XCTAssertEqual(
+                    split.diagnostics.unplannableGoals.map(\.goal), whole.diagnostics.unplannableGoals.map(\.goal), at
+                )
+                if plain { checkStanding(of: split, after: last, in: world, errand: errand, at) }
+
+                switch Int.random(in: 0..<20, using: &generator) {
+                case 0..<8:
+                    if let current = expected.current { world = world.applying(current.effects) }
+                case 8..<10:
+                    break
+                case 10..<15:
+                    for _ in 0..<Int.random(in: 1...2, using: &generator) {
+                        let fact = Int.random(in: 0..<errand.facts, using: &generator)
+                        world.set(fact, to: !(world.get(fact) ?? false))
+                    }
+                case 15..<17:
+                    if let current = expected.current {
+                        failures += 1
+                        whole.reportFailure(of: current)
+                        split.reportFailure(of: current)
+                    }
+                default:
+                    // Something said to the agent, the same to both.
+                    guard kind >= 3 else { break }
+                    told += 1
+                    switch kind {
+                    case 3:
+                        if Bool.random(using: &generator) {
+                            whole.reset()
+                            split.reset()
+                        } else {
+                            whole.reconsider()
+                            split.reconsider()
+                        }
+                    case 4:
+                        var fewer = actions
+                        fewer.remove(at: Int.random(in: 0..<fewer.count, using: &generator))
+                        whole.setActions(fewer)
+                        split.setActions(fewer)
+                    case 5:
+                        var goals = errand.goals.filter { _ in Int.random(in: 0..<4, using: &generator) > 0 }
+                        if goals.isEmpty { goals = errand.goals }
+                        goals = goals.map {
+                            GOAPGoal(name: $0.name, conditions: $0.conditions, priority: Int.random(in: 0...20, using: &generator))
+                        }
+                        whole.setGoals(goals)
+                        split.setGoals(goals)
+                    default:
+                        let other: GoalSelectionStrategy = Bool.random(using: &generator) ? .priority : .maxUtility
+                        whole.setStrategy(other)
+                        split.setStrategy(other)
+                    }
+                }
+            }
+        }
+        fuzz.finish()
+        if fuzz.isStandard {
+            XCTAssertGreaterThan(decidedAlone, 16_000)
+            XCTAssertGreaterThan(leftSearches, 3_300)
+            XCTAssertGreaterThan(keptAPlanMeanwhile, 300)
+            XCTAssertGreaterThan(waitedWithoutAPlan, 3_000)
+            XCTAssertGreaterThan(answeredWithoutSearching, 1_100)
+            XCTAssertGreaterThan(heldByInertia, 400)
+            XCTAssertGreaterThan(begunAgain, 320)
+            XCTAssertGreaterThan(failures, 500)
+            XCTAssertGreaterThan(told, 1_800)
+            XCTAssertGreaterThan(stoppedByThePlanner, 110)
+        }
+    }
+
     /// What has to be true of an agent after an update that looked at the
     /// world: running, it is doing something it can do, that is not banned,
     /// on a plan that still leads to a goal not yet met; idle, every goal is
