@@ -426,6 +426,35 @@ public struct RichWorldState<Fact: RichFact>: PinnableWorldState, Sendable {
         let planes = product.high ^ product.low ^ known0 ^ (truth0 << 32 | truth0 >> 32)
         return storage.buffer == nil ? planes : planes ^ storage.hash
     }
+
+    /// This state with storage of its own: equal to it, and sharing nothing
+    /// with it or with its other copies.
+    ///
+    /// A state with numbers, text or more than 64 facts keeps them in
+    /// storage its copies share, and each copy is a reference counted
+    /// there. Searches on several threads from copies of one state all
+    /// count in one place; give each the state unshared, on the thread
+    /// that searches, and they do not. `GOAPPlanScheduler` does.
+    ///
+    /// A schema with text facts shares more widely than that: the list of
+    /// a state's strings is one list for every state in which no text was
+    /// ever written, however the states were made, and a state that writes
+    /// a number takes a reference to it. The unshared state has a list of
+    /// its own as well, and strings of its own in it.
+    ///
+    /// What a search writes into a state is another matter: a long string
+    /// in an action's effects is the action's, and every state it is
+    /// written to refers to it, on whatever thread.
+    ///
+    /// It costs one allocation, with text another for the list and one for
+    /// each string of more than 15 bytes, and nothing for a schema of at
+    /// most 64 boolean facts, which has no storage to share.
+    @inlinable
+    public func unshared() -> RichWorldState {
+        var copy = self
+        copy.storage = storage.unshared()
+        return copy
+    }
 }
 
 // MARK: - Part of a state
@@ -589,6 +618,28 @@ struct RichStorage: @unchecked Sendable {
             buffer = copy
         }
         return buffer.unsafelyUnwrapped
+    }
+
+    /// Storage that holds what this one does and is nobody else's: a copy
+    /// of the buffer whether or not it is shared, of the array of strings,
+    /// which a copied header would otherwise still share, and of the
+    /// strings in it. A string too long to be kept in its own two words
+    /// refers to its characters, and a state that writes any text copies
+    /// the array and counts a reference in every string there; made again
+    /// from its bytes, a string is the same text held by nobody else.
+    @inlinable
+    func unshared() -> RichStorage {
+        guard let shared = buffer else { return self }
+        var header = shared.withUnsafeMutablePointerToHeader { $0.pointee }
+        if !header.texts.isEmpty { header.texts = header.texts.map { String(decoding: $0.utf8, as: UTF8.self) } }
+        let count = header.count
+        let copy = ManagedBuffer<RichStorageHeader, UInt64>.create(minimumCapacity: count) { _ in header }
+        shared.withUnsafeMutablePointerToElements { source in
+            copy.withUnsafeMutablePointerToElements { $0.initialize(from: source, count: count) }
+        }
+        var own = RichStorage()
+        own.buffer = copy
+        return own
     }
 
     /// Writes a word and moves the hash by `change`.

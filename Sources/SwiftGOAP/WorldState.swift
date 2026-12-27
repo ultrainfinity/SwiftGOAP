@@ -72,6 +72,31 @@ public protocol WorldState: Hashable, Sendable {
     /// `reachability`. `false` is a promise that they hold of none, and so
     /// of no state the actions reach; `true` promises nothing.
     static func mayHold(_ conditions: Conditions, in reachability: Reachability) -> Bool
+
+    /// A state equal to this one that shares no storage with it, nor with
+    /// any other copy of it.
+    ///
+    /// A state type may keep part of what it holds in storage its copies
+    /// share until one of them writes to it. Every copy then counts a
+    /// reference to that storage, and a search copies states all the time:
+    /// searches on several threads that start from copies of one state
+    /// write to one count, and slow each other down. A search that starts
+    /// from an unshared state shares none of the state's storage with the
+    /// others. What the actions hold and write into the states they make
+    /// is theirs, and stays shared.
+    ///
+    /// `GOAPPlanScheduler.submitSearch` and `submitUpdate` ask for this on
+    /// the worker, before the search. Work of your own that plans on
+    /// several threads from copies of one state should ask for it too,
+    /// once, on the thread that will search.
+    ///
+    /// The default returns the state as it is, which is right for a state
+    /// that refers to nothing. A state type of your own that holds an
+    /// array, a dictionary, a set, a long string or an object should give
+    /// its own, if searches from its copies are to run on several threads:
+    /// a copy of each, made so that nothing is shared. `RichWorldState`
+    /// gives its own.
+    func unshared() -> Self
 }
 
 extension WorldState where Reachability == Never {
@@ -87,6 +112,9 @@ extension WorldState where Reachability == Never {
 extension WorldState {
     @inlinable
     public var searchHash: UInt64 { UInt64(truncatingIfNeeded: hashValue) }
+
+    @inlinable
+    public func unshared() -> Self { self }
 }
 
 /// A world state that can turn an action's effects into goal conditions.

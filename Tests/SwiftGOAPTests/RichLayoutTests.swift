@@ -482,3 +482,162 @@ final class RichLayoutTests: XCTestCase {
         XCTAssertEqual(RichWorldState<Careless>([.one: true]).bool(.one), true)
     }
 }
+
+// MARK: - A state with storage of its own
+
+extension RichLayoutTests {
+    func testAnUnsharedStateIsTheSameStateInStorageOfItsOwn() {
+        let state: RichWorldState<Board> = [.x: 4, .y: 2.5, .title: "Ada", .owner: "Grace", .b3: true, .b34: false]
+        let own = state.unshared()
+        XCTAssertEqual(own, state)
+        XCTAssertEqual(own.hashValue, state.hashValue)
+        XCTAssertEqual(own.searchHash, state.searchHash)
+        XCTAssertEqual(own.values, state.values)
+        XCTAssertNotNil(own.storage.buffer)
+        XCTAssertFalse(own.storage.buffer === state.storage.buffer)
+        // Asked again, it is another again: nothing says a state is unshared already.
+        XCTAssertFalse(own.unshared().storage.buffer === own.storage.buffer)
+        // A plain copy still shares.
+        let copy = state
+        XCTAssertTrue(copy.storage.buffer === state.storage.buffer)
+    }
+
+    func testWhatComesOfAnUnsharedStateSharesWithItAndNotWithTheOriginal() {
+        let state: RichWorldState<Board> = [.x: 4, .title: "Ada", .b3: true]
+        let own = state.unshared()
+        // Flags alone change nothing in the storage, so the successor keeps its parent's.
+        let flagged = own.applying([.b3: false, .b7: true])
+        XCTAssertTrue(flagged.storage.buffer === own.storage.buffer)
+        XCTAssertFalse(flagged.storage.buffer === state.storage.buffer)
+        XCTAssertEqual(flagged, state.applying([.b3: false, .b7: true]))
+        // A number written is storage of the successor's own, as ever, and neither parent changes.
+        let moved = own.applying([.x: .add(1), .title: "Bob"])
+        XCTAssertFalse(moved.storage.buffer === own.storage.buffer)
+        XCTAssertEqual(moved, state.applying([.x: .add(1), .title: "Bob"]))
+        XCTAssertEqual(own, state)
+        XCTAssertEqual(state.values, [.x: 4, .title: "Ada", .b3: true])
+    }
+
+    func testWritingToAnUnsharedStateLeavesTheOriginalAlone() {
+        let state: RichWorldState<Board> = [.x: 4, .title: "Ada"]
+        var own = state.unshared()
+        own[.x] = 9
+        own[.title] = "Bob"
+        own[.owner] = "Grace"
+        XCTAssertEqual(state.values, [.x: 4, .title: "Ada"])
+        XCTAssertEqual(own.values, [.x: 9, .title: "Bob", .owner: "Grace"])
+        var original = state
+        original[.title] = "Eve"
+        XCTAssertEqual(state.unshared().text(.title), "Ada")
+        XCTAssertEqual(original.text(.title), "Eve")
+    }
+
+    func testAStateWithNoStorageIsItselfUnshared() {
+        let flags: RichWorldState<FlagsAlone> = RichWorldState<FlagsAlone>()
+        XCTAssertNil(flags.unshared().storage.buffer)
+        XCTAssertEqual(flags.unshared(), flags)
+        // And a state with nothing known leaves the schema's empty storage as it was.
+        let nothing = RichWorldState<Board>().unshared()
+        XCTAssertFalse(nothing.storage.buffer === Board.schema.emptyStorage.buffer)
+        XCTAssertEqual(nothing, RichWorldState<Board>())
+        XCTAssertEqual(RichWorldState<Board>().values, [:])
+    }
+
+    func testAStateThatRefersToNothingIsUnsharedAsItIs() {
+        let flat = BooleanWorldState(bits: 0b1011, mask: 0b1111)
+        XCTAssertEqual(flat.unshared(), flat)
+    }
+
+    func testAPlanFromAnUnsharedStateIsThePlanFromTheState() {
+        let actions: [BasicAction<RichWorldState<Board>>] = [
+            BasicAction(name: "step", cost: 1, preconditions: [.x: .lessThan(3)], effects: [.x: .add(1)]),
+            BasicAction(name: "tidy", cost: 1, preconditions: [.b0: false], effects: [.b0: true]),
+            BasicAction(name: "sign", cost: 2, preconditions: [.x: .atLeast(3), .b0: true], effects: [.title: "done"]),
+        ]
+        let start: RichWorldState<Board> = [.x: 0, .b0: false, .title: "draft"]
+        let goal: RichConditions<Board> = [.title: "done"]
+        let planner = GOAPPlanner<RichWorldState<Board>>()
+        let shared = planner.search(from: start, goal: goal, actions: actions)
+        let own = planner.search(from: start.unshared(), goal: goal, actions: actions)
+        XCTAssertEqual(own.plan?.actions.map(\.name), shared.plan?.actions.map(\.name))
+        XCTAssertEqual(own.plan?.states, shared.plan?.states)
+        XCTAssertEqual(own.statistics, shared.statistics)
+        XCTAssertEqual(own.plan?.actions.count, 5)
+        // Nothing the search from the unshared state reached refers to the start's storage.
+        XCTAssertEqual(own.plan?.states.contains { $0.storage.buffer === start.storage.buffer }, false)
+        XCTAssertEqual(shared.plan?.states.contains { $0.storage.buffer === start.storage.buffer }, true)
+    }
+}
+
+extension RichLayoutTests {
+    /// Where the characters of a string too long for its own two words are kept.
+    private func characters(of string: String) -> UnsafeRawPointer? {
+        string.utf8.withContiguousStorageIfAvailable { UnsafeRawPointer($0.baseAddress) } ?? nil
+    }
+
+    private func list(of state: RichWorldState<Board>) -> UnsafeRawPointer? {
+        state.storage.texts.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) }
+    }
+
+    func testAnUnsharedStateHasAListOfStringsAndStringsOfItsOwn() {
+        // Made at run time, and longer than a string keeps in its own words.
+        let long = String(repeating: "a trader of some standing; ", count: 2)
+        let state: RichWorldState<Board> = [.x: 4, .title: .text(long), .owner: "Ada"]
+        let copy = state
+        XCTAssertEqual(list(of: copy), list(of: state), "a copy shares the list")
+        XCTAssertEqual(characters(of: copy.text(.title) ?? ""), characters(of: state.text(.title) ?? ""))
+
+        let own = state.unshared()
+        XCTAssertEqual(own.text(.title), long)
+        XCTAssertEqual(own.text(.owner), "Ada")
+        XCTAssertNotNil(list(of: own))
+        XCTAssertNotEqual(list(of: own), list(of: state))
+        XCTAssertNotNil(characters(of: own.text(.title) ?? ""))
+        XCTAssertNotEqual(characters(of: own.text(.title) ?? ""), characters(of: state.text(.title) ?? ""))
+        XCTAssertEqual(own, state)
+        XCTAssertEqual(own.searchHash, state.searchHash)
+
+        // States built apart share the schema's list until a text is written; unshared, they do not.
+        let first: RichWorldState<Board> = [.x: 1]
+        let second: RichWorldState<Board> = [.y: 2]
+        XCTAssertEqual(list(of: first), list(of: second))
+        XCTAssertNotEqual(list(of: first.unshared()), list(of: first))
+        XCTAssertEqual(first.unshared(), first)
+    }
+
+    func testAStateOfMoreFactsThanAWordHoldsIsUnsharedWhole() {
+        var state = RichWorldState<Interleaved>()
+        for number in 0..<Interleaved.size where number % 5 != 4 {
+            let fact = Interleaved(number: number)
+            switch Interleaved.kind(of: number) {
+            case .bool: state[fact] = .bool(number % 3 == 0)
+            case .number:
+                state[fact] = number % 2 == 0 ? .integer(number * 7 - 300) : .real(number == 45 ? .nan : Double(number) / 8)
+            case .text: state[fact] = .text(String(repeating: "fact \(number), ", count: 1 + number % 4))
+            }
+        }
+        let own = state.unshared()
+        XCTAssertEqual(own, state)
+        XCTAssertEqual(own.hashValue, state.hashValue)
+        XCTAssertEqual(own.searchHash, state.searchHash)
+        XCTAssertEqual(own.storage.hash, state.storage.hash)
+        XCTAssertEqual(own.storage.count, state.storage.count)
+        XCTAssertEqual(own.storage.texts, state.storage.texts)
+        XCTAssertFalse(own.storage.buffer === state.storage.buffer)
+        for number in 0..<Interleaved.size {
+            let fact = Interleaved(number: number)
+            if number == 45 {
+                XCTAssertEqual(own.number(fact)?.isNaN, true)
+            } else {
+                XCTAssertEqual(own[fact], state[fact], "fact \(number)")
+            }
+        }
+        // And goes on as the state does.
+        let effects: RichEffects<Interleaved> = [
+            Interleaved(number: 0): .set(.bool(false)), Interleaved(number: 100): .set(.integer(5)),
+            Interleaved(number: 139): .set(.text("the last")),
+        ]
+        XCTAssertEqual(own.applying(effects), state.applying(effects))
+        XCTAssertEqual(own.applying(effects).searchHash, state.applying(effects).searchHash)
+    }
+}

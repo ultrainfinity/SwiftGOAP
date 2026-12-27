@@ -128,7 +128,17 @@ An agent that must not wait even a frame — the one the player is looking at �
 
 **A list, not a closure that hands out one.** Searches on several threads can share one list of actions: four at once over one list take about 8% longer each than one alone. A closure that returns one and the same array (`actionsFor: { _ in actions }`) is different. Every state a search expands is handed a reference to that array, which is a count kept in the array and written by every thread at once: four `plan` calls at once then take nine to ten times as long as one. A `search` or an agent's update, which do more for each state, take a quarter to a third longer. Where the actions do not depend on the state, give the planner or the agent the list.
 
-**A start state of its own.** That 8% is for facts that are yes or no. A `RichWorldState` with numbers keeps them in storage that copies of the state share until one of them writes a number, and every state a search reaches begins as a copy of the one before. Searches at once from copies of one state therefore write to one count: on a problem of 30 flags and 6 numbers, four at once take about twice as long each as one alone, and 10–20% longer when each starts from a state built for it. States that agents build from what each of them sees are apart already. Copies of one template are not, until a number in each has been written.
+**A start state of its own.** That 8% is for facts that are yes or no. A `RichWorldState` with numbers keeps them in storage that copies of the state share until one of them writes a number, and every state a search reaches begins as a copy of the one before. Searches at once from copies of one state therefore write to one count: on a problem of 30 flags and 6 numbers, four at once take 76 µs each where one alone takes 35 µs. A schema with text facts shares further: until a text is written, the list of a state's strings is the same list in every state, even in states that were built apart.
+
+``WorldState/unshared()`` gives a state equal to the one asked, in storage of its own — the numbers, the list of strings and the strings in it — and a search from it shares none of that with a search from any other: the four then take 39 µs each. `submitSearch` and `submitUpdate` ask for it on the worker, so a crowd sent to the scheduler needs nothing done. Work of your own that plans from a state it was handed should ask once, on the thread that will search:
+
+```swift
+scheduler.submit(for: npc.id) { [state = npc.state] in
+    planner.plan(from: state.unshared(), goal: goal, actions: actions)
+}
+```
+
+It costs an allocation, with text another for the list and one for each string of more than 15 bytes, and nothing for a state that refers to nothing — `BooleanWorldState`, or a `RichWorldState` of at most 64 boolean facts. What it cannot take apart is what the actions hold: a long string in an action's effects belongs to the action, and every state it is written to refers to it, on whatever thread.
 
 **Work of your own.** Anything can be scheduled. `submit` takes a closure, and the scheduler's `Output` is whatever it returns. The closure runs in a task that is cancelled when the request is given up, so a planner inside it should have ``GOAPPlanner/stopsWhenTaskIsCancelled`` set.
 
@@ -159,7 +169,9 @@ Measured by the benchmark suite on an Apple M4, three workers:
 | a frame for 2000 agents whose searches take 800 states, every agent searching in its update | 2.7 ms |
 | the same frame with the searches sent to the scheduler and waited for | 1.0 ms |
 | what the frame's own thread spends on it | 0.9 ms |
+| searches over numbers asked of the scheduler, every request from a copy of one state: one answered every | 19 µs |
 | without the scheduler: a search of 1024 states alone, and on each of four threads at once over one list | 40 µs, 43 µs |
+| without the scheduler: a plan over numbers alone, on each of four threads from copies of one state, and from the state unshared | 35 µs, 76 µs, 39 µs |
 
 A request costs about what a search of 150 states does, so a search smaller than that is better made at home; nothing here is worth doing for a crowd whose frames are already quick. Where the searches are what a frame is spent on, the frame's own thread is left with the updates, and the searches get done on however many cores you give them.
 

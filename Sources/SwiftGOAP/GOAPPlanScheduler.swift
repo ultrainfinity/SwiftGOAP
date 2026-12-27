@@ -34,7 +34,7 @@ public struct GOAPPlanPriority: RawRepresentable, Comparable, Hashable, Sendable
 /// ```swift
 /// scheduler.submit(for: guardID) { worker in
 ///     worker.withState(startingAs: GOAPSubPlanCache<Prim>(capacity: 512)) { cache in
-///         planner.planHierarchically(from: state, goal: goal, tasks: tasks, cache: &cache)
+///         planner.planHierarchically(from: state.unshared(), goal: goal, tasks: tasks, cache: &cache)
 ///     }
 /// }
 /// ```
@@ -151,10 +151,16 @@ public struct GOAPAgentTurn<Action: GOAPAction>: Sendable {
 /// count kept in the array, written by every thread at once: four `plan`
 /// calls at once take nine to ten times as long as one, and a `search` or
 /// an agent's update a quarter to a third longer. Where the actions do not
-/// depend on the state, give the list. A `RichWorldState` with numbers shares
-/// their storage with its copies until a number is written, so searches
-/// from copies of one such state slow each other too, to about half the
-/// speed for four at once: start each from a state built for it.
+/// depend on the state, give the list.
+///
+/// States can share as well. A `RichWorldState` with numbers or text keeps
+/// them in storage its copies share until one of them writes there, and
+/// searches on several threads from copies of one state all count their
+/// references in one place: four at once take about twice as long each as
+/// one alone. `submitSearch` and `submitUpdate` see to it — the worker
+/// searches from the state unshared, `WorldState.unshared()`. Work of your
+/// own that plans from a state it was handed should ask for the same,
+/// once, before it searches.
 ///
 /// **Answers can be late.** An answer says what was true of the state the
 /// request was made from. Before following a plan that has come back, ask
@@ -385,7 +391,9 @@ extension GOAPPlanScheduler {
         planner.stopsWhenTaskIsCancelled = true
         submit(for: id, priority: priority, revision: revision) { [planner] in
             var stop = planner.makeStop()
-            return planner.searchUnlessRuledOut(from: state, goal: goal, actions: actions, stop: &stop)
+            // From a state of the worker's own: the one that was sent may
+            // share storage with those other workers are searching from.
+            return planner.searchUnlessRuledOut(from: state.unshared(), goal: goal, actions: actions, stop: &stop)
         }
     }
 
@@ -441,7 +449,8 @@ extension GOAPPlanScheduler {
             // planner as it came.
             let watched = agent.planner.stopsWhenTaskIsCancelled
             agent.planner.stopsWhenTaskIsCancelled = true
-            let update = agent.update(observing: state, elapsed: elapsed)
+            // Observing a state of the worker's own, as `submitSearch` does.
+            let update = agent.update(observing: state.unshared(), elapsed: elapsed)
             agent.planner.stopsWhenTaskIsCancelled = watched
             return GOAPAgentTurn(agent: agent, update: update)
         }
