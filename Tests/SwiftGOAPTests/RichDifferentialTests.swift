@@ -81,7 +81,7 @@ final class RichDifferentialTests: XCTestCase {
                 steps += plan.count
                 if plan.count >= 3 { longPlans += 1 }
             case .unreachable?: unreachable += 1
-            case .nodeLimitReached?: gaveUp += 1
+            case .nodeLimitReached?, .timeLimitReached?, .cancelled?: gaveUp += 1
             }
             if problem.facts.contains(where: { $0 >= 64 }) { factsBeyondTheFirstWord += 1 }
         }

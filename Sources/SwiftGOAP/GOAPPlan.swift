@@ -229,6 +229,14 @@ public enum GOAPHierarchyError: Error, Equatable, Sendable {
     /// whose sub-plan was being searched, or `nil` at the top level; `depth`
     /// is the level of that search.
     case nodeLimitReached(subPlanner: String?, depth: Int)
+    /// The time the planner was given for the call ran out — see
+    /// `GOAPPlanner.timeBudget`. Whether a plan exists is unknown.
+    /// `subPlanner` and `depth` say which search was running when it did.
+    case timeLimitReached(subPlanner: String?, depth: Int)
+    /// The planner was told to stop — see `GOAPPlanner.shouldStop` and
+    /// `stopsWhenTaskIsCancelled`. Whether a plan exists is unknown.
+    /// `subPlanner` and `depth` say which search was running when it was.
+    case cancelled(subPlanner: String?, depth: Int)
 }
 
 /// What `GOAPPlanner.planHierarchically` does when a level's plan turns out

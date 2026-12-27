@@ -340,6 +340,19 @@ func addPlanningBenchmarks(to registry: inout Registry) {
     )
     let unreachable = Domains.exhaustive.flat
     let unreachableRich = Domains.exhaustive.rich(Flags11.self)
+    // The same search with a time to keep, far more than it takes: what
+    // reading the clock every 64 states adds to a search that is not stopped.
+    var timedPlanner = GOAPPlanner<BooleanWorldState>(checksReachability: false)
+    timedPlanner.timeBudget = .seconds(60)
+    registry.add("planning", "no plan (1024 states searched)", variant: "Boolean, with a time budget", unit: "plan",
+                 expansions: { expansions(unreachable, timedPlanner) }, check: {
+        let report = timedPlanner.search(from: unreachable.start, goal: unreachable.goal, actions: unreachable.actions)
+        return report.failure == .unreachable ? nil : "expected every state searched, got \(report)"
+    }) { [timedPlanner] n in
+        var sum = 0
+        for _ in 0..<n { sum &+= planLength(unreachable, timedPlanner) }
+        return sum
+    }
     let checkingPlanner = GOAPPlanner<BooleanWorldState>()
     let richFlagsPlanner = GOAPPlanner<RichWorldState<Flags11>>()
     registry.add("planning", "no plan (ruled out, nothing searched)", variant: "Boolean", unit: "plan",

@@ -102,6 +102,22 @@ The agent remembers the last search for each goal together with what it depended
 
 A world that merely moved is treated more carefully, since it may have moved for reasons a goal does not care about. A search that found no plan is repeated no more often than ``GOAPAgentPolicy/retryInterval``. A plan that was found keeps standing for its goal for that long, as far as it still fits the world: that is enough to tell whether the goal should take over, and a goal that leads on such a plan is planned for afresh and judged again by the new plan before it does. A plan that no longer fits says nothing, and its goal waits like one without a plan — unless you changed the goals or the strategy in the same update, which may have made it the goal to pursue. Whatever was put off runs when the interval is up, whether or not the world moves again. Raise the interval if your state changes every frame for reasons most goals do not care about, such as a position.
 
+## A time for each update
+
+`maxNodes` keeps a search from running away, but says nothing of how long it takes: that depends on the states, the actions and the machine. Give the agent's planner the time instead, and every update fits it:
+
+```swift
+var planner = GOAPPlanner<BooleanWorldState>()
+planner.timeBudget = .microseconds(500)
+var agent = GOAPAgent(goals: goals, actions: actions, planner: planner)
+```
+
+The time is for the update as a whole, however many goals it searches for. A search that has the whole of it and runs out is kept as one that ran out of nodes is: the goal has no plan for now, and the question is asked again when the world moves or the planner is given more time. A search the update came to with its time spent, or nearly, is not held against the goal: it is taken up at the next update. And a goal whose search was stopped stands aside for that update, so that the goals still waiting are asked about first and have the time to themselves — one goal too hard for the time does not starve the ones after it. Nothing is banned for running out of time.
+
+How much to give is a matter of trying. `diagnostics.unplannableGoals` lists the goals with their reports: one that says `.timeLimitReached` and a high count of expanded states is a search that needs more time or a smaller problem; one with few or none only came too late in its update. A budget that is never reached costs nothing to have. The planner reads the clock once for every 64 states it expands, so a search can overrun by the time 64 states take — microseconds for most domains — and a search that ends sooner than that reads it once, when it starts.
+
+`timeBudget` needs iOS 16, macOS 13, tvOS 16 or watchOS 9. On older systems use `setTimeBudget(_:clock:)` with a clock of your own that never goes back. To stop on something other than time, set `shouldStop` — a closure asked at the same moments — or `stopsWhenTaskIsCancelled`. A search stopped that way is no answer at all, and the agent asks again at a later update: the next, or the one after if other goals were kept waiting.
+
 ## Time and inertia
 
 There is no clock. `update` adds the `elapsed` you pass — 1 by default, so "per update" — to ``GOAPAgent/time``. Pass milliseconds if your frame rate varies. Bans, retries and inertia are all measured in those units.

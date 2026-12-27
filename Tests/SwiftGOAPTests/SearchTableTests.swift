@@ -52,7 +52,7 @@ final class SearchTableTests: XCTestCase {
             switch failure {
             case nil: if let steps, steps > 0 { plans += 1 }
             case .unreachable?: unreachable += 1
-            case .nodeLimitReached?: gaveUp += 1
+            case .nodeLimitReached?, .timeLimitReached?, .cancelled?: gaveUp += 1
             }
             reopened += statistics.reopenedNodes
             mostStates = max(mostStates, statistics.reachedStates)
@@ -791,7 +791,8 @@ final class SearchTableTests: XCTestCase {
                 switch report.result {
                 case .success: endings.insert("plan")
                 case .failure(.unreachable): endings.insert("unreachable")
-                case .failure(.nodeLimitReached): endings.insert("gave up")
+                case .failure(.nodeLimitReached), .failure(.timeLimitReached), .failure(.cancelled):
+                    endings.insert("gave up")
                 }
                 mostMade = max(mostMade, states.made)
 

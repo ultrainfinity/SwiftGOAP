@@ -56,7 +56,7 @@ How well this works was measured on the machine the suite was developed on (an A
 
 ## Does the library still do the same work?
 
-A timing needs a quiet machine of your own, and a shared CI runner is neither. What a search *does* needs no such thing. How many nodes it expands, how often the sub-plan cache answers, how many times an agent searches: these come out the same on every machine, in a debug build and a release one, with a fixed hash seed or a random one. `Benchmarks/counters.txt` records them for 56 of the 83 benchmarks, 323 counts in all, and CI compares every pull request with it on macOS and on Linux.
+A timing needs a quiet machine of your own, and a shared CI runner is neither. What a search *does* needs no such thing. How many nodes it expands, how often the sub-plan cache answers, how many times an agent searches: these come out the same on every machine, in a debug build and a release one, with a fixed hash seed or a random one. `Benchmarks/counters.txt` records them for 56 of the 84 benchmarks, 323 counts in all, and CI compares every pull request with it on macOS and on Linux.
 
 ```bash
 swift run --package-path Benchmarks SwiftGOAPBenchmarks --check-counters Benchmarks/counters.txt   # exit status 1 if any count differs

@@ -51,10 +51,18 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// The planner every search runs on. Changing it makes the agent try
     /// again goals it had given up on; assigning the value it already has
     /// changes nothing.
+    ///
+    /// "Changing" is what could change an answer the agent remembers:
+    /// another `maxNodes`, or more time than before. A planner given less
+    /// time, as one might do from frame to frame, leaves what the agent
+    /// knows standing: a search that failed with more would fail with less.
+    /// `shouldStop` and `stopsWhenTaskIsCancelled` change nothing either,
+    /// for a search they stopped is not remembered in the first place.
     public var planner: GOAPPlanner<State> {
         didSet {
             guard planner.maxNodes != oldValue.maxNodes
-                || planner.trapsOnCostBelowMinimum != oldValue.trapsOnCostBelowMinimum else { return }
+                || planner.trapsOnCostBelowMinimum != oldValue.trapsOnCostBelowMinimum
+                || (planner.timeBudgetTicks ?? .max) > (oldValue.timeBudgetTicks ?? .max) else { return }
             configVersion += 1
             configChanged = true
         }
@@ -123,6 +131,33 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// A search is given the list itself: the planner can go through a list
     /// beforehand, and keeps track of its actions without reading a name.
     @usableFromInline var fixedActions: [Action]?
+    /// What can cut the searches of the update in hand short — the planner's
+    /// time budget and its other reasons to stop — is one thing for the
+    /// whole update, made at its first search: an update is one call, with
+    /// one allowance of time, however many goals it searches for. Between
+    /// the searches the agent keeps what changes of it, and no more: an
+    /// agent is copied about, and these are three plain words.
+    @usableFromInline var stopIsMade = false
+    @usableFromInline var stopDeadline: UInt64 = .max
+    @usableFromInline var stopCountdown = Int.max
+    @usableFromInline var stopReason: GOAPSearchFailure?
+    /// The searches of the update in hand that were no answer: told to stop,
+    /// not begun because the update's time was already up, or begun on what
+    /// little of it was left.
+    @usableFromInline var unanswered: [GOAPGoalFailure<Action>] = []
+    /// States expanded so far by the searches of the update in hand: how
+    /// much of the update's allowance has gone.
+    @usableFromInline var spent = 0
+    /// Goals the last update owes a search with a whole allowance: the ones
+    /// it did not get to, or gave only what was left of its time.
+    @usableFromInline var owed: Set<String> = []
+    /// Whether the update in hand began owing.
+    @usableFromInline var owing = false
+    /// Goals whose search had a whole allowance and was stopped all the
+    /// same. They stand aside while an update owes other goals theirs, so
+    /// that one goal too hard for the time does not take every update's
+    /// time from the goals after it.
+    @usableFromInline var setAside: Set<String> = []
     @usableFromInline var follower: PlanFollower<Action>?
     @usableFromInline var runningSince = 0
     @usableFromInline var heldLastUpdate = false
@@ -307,6 +342,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         let names = Set(after.map(\.name))
         attempts.removeAll { !names.contains($0.goal) }
         deferrals = deferrals.filter { names.contains($0.key) }
+        if !setAside.isEmpty { setAside.formIntersection(names) }
+        if !owed.isEmpty { owed.formIntersection(names) }
         satisfiedGoals.formIntersection(names)
     }
 
@@ -369,6 +406,8 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         pendingReconsider = true
         attempts.removeAll()
         deferrals.removeAll()
+        setAside.removeAll()
+        owed.removeAll()
     }
 
     /// Makes the agent start over. The next `update` ends the current action
@@ -397,6 +436,11 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     public mutating func update(observing state: State, elapsed: Int = 1) -> GOAPAgentUpdate<Action> {
         precondition(elapsed >= 0, "GOAPAgent.update: elapsed must not be negative")
         _time = _time.addingUpTo(elapsed)
+        stopIsMade = false
+        spent = 0
+        owing = !owed.isEmpty
+        if owing { owed.removeAll() }
+        if !unanswered.isEmpty { unanswered.removeAll() }
         var bansLifted = liftExpiredBans()
         let goalBefore = _currentGoal?.name
 
@@ -423,6 +467,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             failureCounts.removeAll()
             satisfiedGoals.removeAll()
             deferrals.removeAll()
+            setAside.removeAll()
+            owed.removeAll()
+            owing = false
             banVersion += 1
             need = .requested
         } else if pendingFailure, let running {
@@ -751,6 +798,13 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         in state: State,
         choosingAfresh: Bool
     ) -> (plan: GOAPPlan<Action>, madeHere: Bool)? {
+        if owing, setAside.contains(goal.name) {
+            // This goal has had a whole update's time and was stopped. The
+            // update in hand belongs to the goals the last one did not get
+            // to; this one comes round again at the next.
+            deferrals[goal.name] = _time
+            return nil
+        }
         if let attempt = attempts.first(where: { $0.goal == goal.name }),
            attempt.configVersion == configVersion, attempt.banVersion == banVersion {
             let due = attempt.time.addingUpTo(Swift.max(0, policy.retryInterval))
@@ -790,7 +844,9 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
     /// `nil` when there is no plan — or when the goal turns out to hold.
     @inlinable
     mutating func freshPlan(for goal: GOAPGoal<State>, in state: State) -> GOAPPlan<Action>? {
+        let spentBefore = spent
         let report = search(for: goal, from: state)
+        setAside.remove(goal.name)
         attempts.removeAll { $0.goal == goal.name }
         // The answer is as new as it gets: nothing is owed to this goal.
         deferrals[goal.name] = nil
@@ -799,6 +855,26 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             satisfiedGoals.insert(goal.name)
             return nil
         }
+        if report.failure == .cancelled || report.failure == .timeLimitReached {
+            // Whether the search had a whole update's time to itself, give
+            // or take the states between two looks at the clock.
+            let hadItsTurn = report.statistics.expandedNodes > 0 && spentBefore < GOAPSearchStop.interval
+            // One that did stands aside next time; one that did not is owed.
+            if hadItsTurn { setAside.insert(goal.name) } else { owed.insert(goal.name) }
+            if report.failure == .cancelled || !hadItsTurn {
+                // No answer at all: the planner was told to stop, or the
+                // update's time was up before this search began, or nearly.
+                // Nothing is remembered of it, and the goal is taken up
+                // again at the next update. A search that ran out of a
+                // whole update's time is another matter — that is an answer
+                // of a kind, kept below like a search that ran out of
+                // nodes: asking the same again, with the same time, would
+                // end the same way.
+                unanswered.append(GOAPGoalFailure(goal: goal.name, report: report, time: _time))
+                deferrals[goal.name] = _time
+                return nil
+            }
+        }
         attempts.append(Attempt(
             goal: goal.name, state: state, configVersion: configVersion, banVersion: banVersion,
             time: _time, plan: report.plan, failure: report.plan == nil ? report : nil
@@ -806,28 +882,45 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
         return report.plan
     }
 
+    /// The search for `goal`, on what is left of the update's allowance.
     @inlinable
     mutating func search(
         for goal: GOAPGoal<State>,
         from state: State
     ) -> GOAPSearchReport<Action> {
         let banned = Set(bans.map(\.name))
+        var limits = stopIsMade
+            ? planner.resumeStop(deadline: stopDeadline, countdown: stopCountdown, reason: stopReason)
+            : planner.makeStop()
+        let begun = limits.reason == nil
         let report: GOAPSearchReport<Action>
         if let fixedActions {
             report = planner.searchUnlessRuledOut(
                 from: state, goal: goal.conditions,
-                actions: banned.isEmpty ? fixedActions : fixedActions.filter { !banned.contains($0.name) }
+                actions: banned.isEmpty ? fixedActions : fixedActions.filter { !banned.contains($0.name) },
+                stop: &limits
             )
         } else if banned.isEmpty {
-            report = planner.search(from: state, goal: goal.conditions, actionsFor: actionsFor)
+            report = planner.runSearch(
+                from: state, goal: goal.conditions, actionsFor: actionsFor, trackingActions: true, stop: &limits
+            )
         } else {
             let source = actionsFor
-            report = planner.search(from: state, goal: goal.conditions, actionsFor: { visited in
+            report = planner.runSearch(from: state, goal: goal.conditions, actionsFor: { visited in
                 source(visited).filter { !banned.contains($0.name) }
-            })
+            }, trackingActions: true, stop: &limits)
         }
-        _diagnostics._searchCount += 1
-        _diagnostics._lastSearch = report
+        stopIsMade = true
+        stopDeadline = limits.deadline
+        stopCountdown = limits.countdown
+        stopReason = limits.reason
+        spent = spent.addingUpTo(report.statistics.expandedNodes)
+        // A search that was not begun is not a search: the last one that
+        // ran stays the last.
+        if begun {
+            _diagnostics._searchCount += 1
+            _diagnostics._lastSearch = report
+        }
         return report
     }
 
@@ -872,6 +965,10 @@ public struct GOAPAgent<Action: GOAPAction>: Sendable {
             guard let attempt = attempts.first(where: { $0.goal == goal.name }),
                   let report = attempt.failure else { continue }
             failures.append(GOAPGoalFailure(goal: goal.name, report: report, time: attempt.time))
+        }
+        // And the goals this update could not get an answer for.
+        for failure in unanswered where !failures.contains(where: { $0.goal == failure.goal }) {
+            failures.append(failure)
         }
         _diagnostics._unplannableGoals = failures
     }

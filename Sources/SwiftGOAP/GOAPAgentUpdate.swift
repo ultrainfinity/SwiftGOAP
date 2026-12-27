@@ -218,6 +218,12 @@ public struct GOAPAgentDiagnostics<Action: GOAPAction>: Sendable {
     @inlinable public var lastSearch: GOAPSearchReport<Action>? { _lastSearch }
     /// Unsatisfied goals whose last search found no plan, in the order the
     /// agent tries them. When the agent is stuck, this is the explanation.
+    ///
+    /// A goal the latest update got no answer for is listed too, after the
+    /// others: one whose search was cancelled, or was not begun, or hardly,
+    /// because the update's time was up (see `GOAPPlanner.timeBudget`). Its
+    /// report says `.cancelled` or `.timeLimitReached`, and the agent takes
+    /// the goal up again at a later update.
     @inlinable public var unplannableGoals: [GOAPGoalFailure<Action>] { _unplannableGoals }
     /// Actions currently left out because they failed.
     @inlinable public var bannedActions: [GOAPActionBan] { _bannedActions }
