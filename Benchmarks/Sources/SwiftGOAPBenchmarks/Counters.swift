@@ -56,7 +56,8 @@ struct SearchTally {
             steps += plan.count
             cost += plan.totalCost
         case .failure(.unreachable): unreachable += 1
-        case .failure(.nodeLimitReached): gaveUp += 1
+        // No benchmark gives its planner a time to keep or a reason to stop.
+        case .failure(.nodeLimitReached), .failure(.timeLimitReached), .failure(.cancelled): gaveUp += 1
         }
         expanded += report.statistics.expandedNodes
         generated += report.statistics.generatedNodes

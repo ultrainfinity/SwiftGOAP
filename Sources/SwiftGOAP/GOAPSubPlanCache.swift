@@ -323,6 +323,12 @@ public struct GOAPSubPlanCache<Primitive: GOAPAction>: Sendable {
             return .inconsistent(after: name, depth: depth + delta)
         case .nodeLimitReached(let name, let depth):
             return .nodeLimitReached(subPlanner: name, depth: depth + delta)
+        // Neither of these is ever stored: a call that was stopped keeps
+        // nothing it worked out afterwards.
+        case .timeLimitReached(let name, let depth):
+            return .timeLimitReached(subPlanner: name, depth: depth + delta)
+        case .cancelled(let name, let depth):
+            return .cancelled(subPlanner: name, depth: depth + delta)
         case .depthExceeded(let name, let depth):
             return .depthExceeded(subPlanner: name, depth: depth + delta)
         case .noPlan:

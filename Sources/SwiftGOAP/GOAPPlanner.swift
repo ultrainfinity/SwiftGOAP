@@ -50,6 +50,31 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     /// every time.
     public var checksReachability: Bool
 
+    /// Asked now and then while a call searches — once for every 64 states
+    /// expanded — and stops it when the answer is `true`: `plan` returns
+    /// `nil`, `search` reports `.cancelled` with what it had found out by
+    /// then, and `planHierarchically` fails with `.cancelled`. A call that
+    /// chooses among goals returns what it had settled on before the stop,
+    /// if anything. `nil`, the default, asks nothing and costs nothing.
+    ///
+    /// Use it to stop a search from outside: a flag another thread sets, a
+    /// frame that has run out of time by a clock of your own. It is called
+    /// on the thread that plans and has to be quick. A search that would
+    /// have ended within 64 expansions may end before it is ever asked,
+    /// except that a call asks once at its very first state.
+    public var shouldStop: (@Sendable () -> Bool)?
+
+    /// Whether a call stops, as for `shouldStop`, when the task it runs in
+    /// has been cancelled. Off by default: a planner that is not told to
+    /// watch does not ask.
+    public var stopsWhenTaskIsCancelled = false
+
+    /// The time one call may take, in what `timeBudgetClock` counts, or `nil`
+    /// for no limit. Set through `setTimeBudget(_:clock:)` or `timeBudget`.
+    @usableFromInline var timeBudgetTicks: UInt64?
+    /// A clock that never goes back.
+    @usableFromInline var timeBudgetClock: (@Sendable () -> UInt64)?
+
     public init(maxNodes: Int = 10_000) {
         self.maxNodes = maxNodes
         self.checksReachability = true
@@ -59,6 +84,79 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     public init(maxNodes: Int = 10_000, checksReachability: Bool) {
         self.maxNodes = maxNodes
         self.checksReachability = checksReachability
+    }
+
+    /// Limits the time one call may take, by a clock of your own: `budget`
+    /// is in whatever `clock` counts — nanoseconds, say — and `clock` has
+    /// to be one that never goes back. `nil` removes the limit.
+    ///
+    /// The time runs from the moment `plan`, `search` or `planHierarchically`
+    /// is called and covers everything the call does, every level of a
+    /// hierarchy and every goal it chooses among. The clock is read at the
+    /// start and then once for every 64 states expanded, so a call ends
+    /// within about that many expansions of its time. When it runs out,
+    /// `plan` returns `nil`, `search` reports `.timeLimitReached` with what
+    /// it had found out by then, and `planHierarchically` fails with
+    /// `.timeLimitReached`. A call that chooses among goals returns what it
+    /// had settled on by then, if anything. No time at all — a budget of
+    /// zero — is no search at all.
+    ///
+    /// Where `ContinuousClock` is available, `timeBudget` does this with a
+    /// `Duration`.
+    public mutating func setTimeBudget(_ budget: UInt64?, clock: @escaping @Sendable () -> UInt64) {
+        timeBudgetTicks = budget
+        timeBudgetClock = budget == nil ? nil : clock
+    }
+
+    /// The time one call may take, or `nil` for no limit: see
+    /// `setTimeBudget(_:clock:)`, which this is with `ContinuousClock`. A
+    /// budget set with a clock of your own reads here as that many
+    /// nanoseconds.
+    @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
+    public var timeBudget: Duration? {
+        get { timeBudgetTicks.map { Duration.nanoseconds(Int64(clamping: $0)) } }
+        set {
+            guard let newValue else {
+                timeBudgetTicks = nil
+                timeBudgetClock = nil
+                return
+            }
+            // In nanoseconds: none for a time that is not positive, and as
+            // many as fit for one too long to count.
+            let parts = newValue.components
+            var nanoseconds: Int64 = 0
+            if newValue > .zero {
+                let (whole, tooMany) = parts.seconds.multipliedReportingOverflow(by: 1_000_000_000)
+                let (sum, tooMuch) = whole.addingReportingOverflow(parts.attoseconds / 1_000_000_000)
+                nanoseconds = tooMany || tooMuch ? .max : sum
+            }
+            let origin = ContinuousClock.now
+            setTimeBudget(UInt64(clamping: nanoseconds)) {
+                let elapsed = (ContinuousClock.now - origin).components
+                return UInt64(clamping: elapsed.seconds) &* 1_000_000_000 &+ UInt64(clamping: elapsed.attoseconds / 1_000_000_000)
+            }
+        }
+    }
+
+    /// What can cut this call short, as of now: the time, if there is a
+    /// budget, starts here.
+    @inlinable
+    func makeStop() -> GOAPSearchStop {
+        if timeBudgetTicks == nil && shouldStop == nil && !stopsWhenTaskIsCancelled { return GOAPSearchStop() }
+        return GOAPSearchStop(
+            budget: timeBudgetTicks, clock: timeBudgetClock, shouldStop: shouldStop,
+            watchesTask: stopsWhenTaskIsCancelled
+        )
+    }
+
+    /// A stop made by `makeStop()` earlier in the same call, taken up again.
+    @inlinable
+    func resumeStop(deadline: UInt64, countdown: Int, reason: GOAPSearchFailure?) -> GOAPSearchStop {
+        GOAPSearchStop(
+            deadline: deadline, countdown: countdown, reason: reason,
+            clock: timeBudgetTicks == nil ? nil : timeBudgetClock, shouldStop: shouldStop,
+            watchesTask: stopsWhenTaskIsCancelled
+        )
     }
 
     /// The cheapest plan from `start` that satisfies `goal`, or `nil` if no
@@ -76,8 +174,9 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         actions: [Action]
     ) -> GOAPPlan<Action>? where Action.State == State {
         if isRuledOut(goal, from: start, actions: actions) { return nil }
+        var stop = makeStop()
         return runSearch(
-            from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: false
+            from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: false, stop: &stop
         ).plan
     }
 
@@ -96,7 +195,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         goal: State.Conditions,
         actionsFor: (State) -> [Action]
     ) -> GOAPPlan<Action>? where Action.State == State {
-        runSearch(from: start, goal: goal, actionsFor: actionsFor, trackingActions: false).plan
+        var stop = makeStop()
+        return runSearch(from: start, goal: goal, actionsFor: actionsFor, trackingActions: false, stop: &stop).plan
     }
 
     /// Runs the same search as `plan(from:goal:actions:)` and reports
@@ -116,7 +216,10 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         goal: State.Conditions,
         actions: [Action]
     ) -> GOAPSearchReport<Action> where Action.State == State {
-        runSearch(from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: true)
+        var stop = makeStop()
+        return runSearch(
+            from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: true, stop: &stop
+        )
     }
 
     /// As `search(from:goal:actions:)`, but for a goal the facts rule out
@@ -128,13 +231,16 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     func searchUnlessRuledOut<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
-        actions: [Action]
+        actions: [Action],
+        stop: inout GOAPSearchStop
     ) -> GOAPSearchReport<Action> where Action.State == State {
         if checksReachability, let reachability = start.reachability(with: actions),
            !State.mayHold(goal, in: reachability), !start.satisfies(goal) {
             return Self.ruledOut(goal, from: start, by: reachability, actions: actions)
         }
-        return runSearch(from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: true)
+        return runSearch(
+            from: start, goal: goal, fixed: actions, actionsFor: { _ in [] }, trackingActions: true, stop: &stop
+        )
     }
 
     /// Whether `goal` needs no search to be known out of reach: it could not
@@ -163,7 +269,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         goal: State.Conditions,
         actionsFor: (State) -> [Action]
     ) -> GOAPSearchReport<Action> where Action.State == State {
-        runSearch(from: start, goal: goal, actionsFor: actionsFor, trackingActions: true)
+        var stop = makeStop()
+        return runSearch(from: start, goal: goal, actionsFor: actionsFor, trackingActions: true, stop: &stop)
     }
 
     /// Convenience overload of `search` that takes a `GOAPGoal`.
@@ -205,13 +312,18 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ///
     /// `fixed` is the list of actions when it is the same in every state;
     /// `actionsFor` is then not called.
+    ///
+    /// `stop` is what can cut the call this search belongs to short. It is
+    /// counted down by one for every state expanded and looked at when it
+    /// runs out, and once it has said stop, a search does not begin.
     @inlinable
     func runSearch<Action: GOAPAction>(
         from start: State,
         goal: State.Conditions,
         fixed: [Action]? = nil,
         actionsFor: (State) -> [Action],
-        trackingActions: Bool
+        trackingActions: Bool,
+        stop: inout GOAPSearchStop
     ) -> GOAPSearchReport<Action> where Action.State == State {
         if start.satisfies(goal) {
             let plan = GOAPPlan<Action>(actions: [], states: [start])
@@ -223,6 +335,19 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                 ),
                 closest: plan,
                 remainingDistance: 0,
+                inapplicableActions: []
+            )
+        }
+
+        if let reason = stop.reason {
+            return GOAPSearchReport(
+                result: .failure(reason),
+                statistics: GOAPSearchStatistics(
+                    expandedNodes: 0, generatedNodes: 0, reachedStates: 1,
+                    reopenedNodes: 0, peakFrontier: 0
+                ),
+                closest: GOAPPlan(actions: [], states: [start]),
+                remainingDistance: start.heuristicDistance(to: goal),
                 inapplicableActions: []
             )
         }
@@ -320,6 +445,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             }
 
             if expanded >= maxNodes { return report(.failure(.nodeLimitReached)) }
+            stop.countdown &-= 1
+            if stop.countdown <= 0, let reason = stop.look() { return report(.failure(reason)) }
             expanded += 1
 
             let currentG = table.nodes[index].cost
@@ -479,12 +606,15 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         // What the facts could come to hold depends on the start and the
         // actions, not on the goal: worked out once, it serves every goal.
         let reachability = checksReachability ? start.reachability(with: actions) : nil
+        // One call, one allowance of time, whatever the number of goals.
+        var stop = makeStop()
         func plan(for goal: GOAPGoal<State>) -> GOAPPlan<Action>? {
             if let reachability, !State.mayHold(goal.conditions, in: reachability), !start.satisfies(goal.conditions) {
                 return nil
             }
             return runSearch(
-                from: start, goal: goal.conditions, fixed: actions, actionsFor: { _ in [] }, trackingActions: false
+                from: start, goal: goal.conditions, fixed: actions, actionsFor: { _ in [] },
+                trackingActions: false, stop: &stop
             ).plan
         }
 
@@ -647,6 +777,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
         var none = GOAPSubPlanCache<Primitive>.off
+        var stop = makeStop()
         return planLevel(
             from: start,
             goal: goal,
@@ -655,7 +786,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             depth: 0,
             maxDepth: maxDepth,
             recovery: recovery,
-            cache: &none
+            cache: &none,
+            stop: &stop
         )
     }
 
@@ -671,7 +803,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         cache: inout GOAPSubPlanCache<Primitive>
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
-        planLevel(
+        var stop = makeStop()
+        return planLevel(
             from: start,
             goal: goal,
             tasksFor: tasksFor,
@@ -679,7 +812,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             depth: 0,
             maxDepth: maxDepth,
             recovery: recovery,
-            cache: &cache
+            cache: &cache,
+            stop: &stop
         )
     }
 
@@ -692,7 +826,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         depth: Int,
         maxDepth: Int,
         recovery: GOAPHierarchyRecovery,
-        cache: inout GOAPSubPlanCache<Primitive>
+        cache: inout GOAPSubPlanCache<Primitive>,
+        stop: inout GOAPSearchStop
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
         if depth > maxDepth {
@@ -720,9 +855,12 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             depth: depth,
             maxDepth: maxDepth,
             recovery: recovery,
-            cache: &cache
+            cache: &cache,
+            stop: &stop
         )
-        if let key { cache.store(key, result, depth: depth) }
+        // A call that was stopped keeps nothing it worked out from then on:
+        // "no plan" may only mean that there was no time to find one.
+        if let key, stop.reason == nil { cache.store(key, result, depth: depth) }
         return result
     }
 
@@ -737,7 +875,12 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
     ///   primitives actually executed.
     ///
     /// If no goal can be planned, the failure is that of the highest-priority
-    /// goal, or `.noPlan` when `goals` is empty.
+    /// goal, or `.noPlan` when `goals` is empty — unless the call was
+    /// stopped (see `timeBudget`), and then it is `.timeLimitReached` or
+    /// `.cancelled`, for the answer of the goal that was being planned and
+    /// of every goal after it is unknown. A plan found before the stop is
+    /// still returned: under `.maxUtility` the best of those found, which
+    /// need not be the best there is.
     @inlinable
     public func planHierarchically<Primitive: GOAPAction>(
         from start: State,
@@ -778,16 +921,29 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         var best: (goal: GOAPGoal<State>, plan: GOAPHierarchicalPlan<Primitive>)? = nil
         var bestScore: Int? = nil
         var firstFailure: GOAPHierarchyError? = nil
+        // One call, one allowance of time, whatever the number of goals.
+        var stop = makeStop()
+        var stopFailure: GOAPHierarchyError? = nil
 
         for goal in goals.sorted(by: { $0.priority > $1.priority }) {
-            let result = planHierarchically(
+            let result = planLevel(
                 from: start,
                 goal: goal.conditions,
-                tasks: tasks,
+                tasksFor: { _ in tasks },
+                owner: nil,
+                depth: 0,
                 maxDepth: maxDepth,
                 recovery: recovery,
-                cache: &cache
+                cache: &cache,
+                stop: &stop
             )
+            if stop.reason != nil, case .failure(let error) = result {
+                // Stopped: this goal's answer is unknown, and so is that of
+                // every goal still to come — but for one that holds already
+                // and needs no search to say so, which the loop goes on for.
+                if stopFailure == nil { stopFailure = error }
+                continue
+            }
             switch result {
             case .success(let plan):
                 switch strategy {
@@ -805,8 +961,10 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             }
         }
 
+        // The best found before the stop is still a plan. With none, what
+        // is known is that the looking was cut short.
         if let best { return .success(best) }
-        return .failure(firstFailure ?? .noPlan)
+        return .failure(stopFailure ?? firstFailure ?? .noPlan)
     }
 
     /// Plans one level of a hierarchy and expands its sub-planners. `owner` is
@@ -820,7 +978,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         depth: Int,
         maxDepth: Int,
         recovery: GOAPHierarchyRecovery,
-        cache: inout GOAPSubPlanCache<Primitive>
+        cache: inout GOAPSubPlanCache<Primitive>,
+        stop: inout GOAPSearchStop
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
         // Sub-planners that failed to expand, by the state they failed in.
@@ -837,7 +996,13 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                     offered.append(GOAPIndexedTask(index: index, task: task))
                 }
                 return offered
-            }, trackingActions: false).result
+            }, trackingActions: false, stop: &stop).result
+        }
+        // The failure of this level when a search of its own was stopped.
+        func stopped(_ reason: GOAPSearchFailure) -> GOAPHierarchyError {
+            reason == .cancelled
+                ? .cancelled(subPlanner: owner, depth: depth)
+                : .timeLimitReached(subPlanner: owner, depth: depth)
         }
 
         // `pending` is the plan currently being walked; `cursor` the next step
@@ -853,6 +1018,10 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             return .failure(.noPlan)
         case .failure(.nodeLimitReached):
             return .failure(.nodeLimitReached(subPlanner: owner, depth: depth))
+        case .failure(.timeLimitReached):
+            return .failure(stopped(.timeLimitReached))
+        case .failure(.cancelled):
+            return .failure(stopped(.cancelled))
         }
 
         var steps: [GOAPHierarchicalPlan<Primitive>.Step] = []
@@ -914,7 +1083,8 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
                         depth: depth + 1,
                         maxDepth: maxDepth,
                         recovery: recovery,
-                        cache: &cache
+                        cache: &cache,
+                        stop: &stop
                     )
                     switch expansion {
                     case .success(let subPlan):
@@ -931,13 +1101,18 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
             }
 
             // The level's plan doesn't work from here. Plan the rest again
-            // from the state actually reached, or give up.
-            guard attemptsLeft > 0 else { return .failure(failure) }
+            // from the state actually reached, or give up. A call that has
+            // been stopped plans nothing again: the failure is that it was
+            // stopped, which an expansion below has already said.
+            guard attemptsLeft > 0, stop.reason == nil else { return .failure(failure) }
             attemptsLeft -= 1
             if let failedTask {
                 excluded[actual, default: []].insert(failedTask)
             }
             guard case .success(let rest) = searchLevel(from: actual) else {
+                // No other route — unless the looking was cut short, and
+                // then whether there is one is not known.
+                if let reason = stop.reason { return .failure(stopped(reason)) }
                 return .failure(failure)
             }
             pending = rest.actions

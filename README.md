@@ -289,6 +289,23 @@ case .failure(.unreachable):
 
 One kind of `nil` costs `plan` next to nothing. Before it searches over a list of actions, it works out what each fact could ever come to hold through them — every effect adding a possibility, none taking one away — and a goal that cannot hold even of that has no plan: a fact no action sets, a number no action moves the right way. `plan` returns `nil` for it without searching, choosing among goals passes over it, and a `GOAPAgent` does not spend an update on it. `search` still makes the search, because what the search saw is what you ask it for. `GOAPPlanner(checksReachability: false)` switches the check off.
 
+### A time to keep
+
+`maxNodes` limits the work of a search, and how long that work takes depends on the states, the actions and the machine. A planner can be given the time itself, and told to stop from outside:
+
+```swift
+var planner = GOAPPlanner<BooleanWorldState>()
+planner.timeBudget = .milliseconds(2)            // for one call, by ContinuousClock
+planner.stopsWhenTaskIsCancelled = true          // with the task the call runs in
+planner.shouldStop = { frame.isOver }            // or on any word of your own
+```
+
+A search that is stopped has no plan to give: `plan` returns `nil`, `search` reports `.timeLimitReached` or `.cancelled` together with what it had found out by then — the statistics, the closest state, the actions that never applied — and `planHierarchically` fails with the same two cases, naming the search that was running. A call that chooses among goals returns what it had settled on before the stop, if anything: a plan found for an earlier goal, or a goal that holds already. Nothing worked out after the stop goes into a `GOAPSubPlanCache`, so a hike that was cut off is not remembered as one that cannot be made.
+
+The time is for the call, whatever it does: every goal it chooses among and every level of a hierarchy share one allowance, and so do all the searches of one `GOAPAgent.update`. The planner looks at the clock, the task and your closure once for every 64 states it expands, which keeps the question out of the search's way: a search that is not stopped takes as long with a budget as without, and can overrun its time by what 64 states take. `timeBudget` needs iOS 16, macOS 13, tvOS 16 or watchOS 9; before those, `setTimeBudget(_:clock:)` takes a clock of your own.
+
+An agent treats a search that had an update's whole time and ran out of it as it treats one that ran out of nodes: the goal has no plan for now, and is asked about again when the world moves. A search that was cancelled, or that the update got to only when its time was spent or nearly, is no answer at all, and its goal is taken up at the next update. So that one goal too hard for the time does not take every update's time from the goals after it, a goal whose search was stopped stands aside for an update whenever others are still waiting for their turn. Nothing here bans an action.
+
 ## Hierarchical planning
 
 A flat action set forces every step onto one level: "engage the enemy" is either a single opaque action or a dozen primitives all competing for the planner's attention. A composite action is both at once — an ordinary action to the level that contains it, sequenced by its `preconditions`, `effects`, and `cost`, and a planner of its own when execution reaches it. `GOAPSubPlanner` is the ready-made value type: its `children` are `GOAPTask`s, each either a primitive action or another sub-planner, so hierarchies nest to any depth. A composite of your own conforms to `GOAPCompositeAction`; wrap it in `GOAPSubPlanner(_:)` to use it in a task set.
@@ -387,6 +404,7 @@ The plan is the one you would get without the cache. A sub-planner is looked up 
 - The default heuristic counts unsatisfied facts. It is fast and produces sensible plans, but is not strictly admissible when one action satisfies multiple facts at once. In rare cases the returned plan may be one action longer than truly optimal — the standard GOAP trade-off.
 - The planner and the agent are generic over your state and action types. Their hot paths — the search, plan following, the agent's update, the sub-plan cache and every operation of `BooleanWorldState` — are `@inlinable`, so an ordinary release build of your code compiles them for your own types; nothing has to be switched on. On the [benchmark suite](#benchmarks) cross-module optimization changes nothing beyond a tenth either way in a few benchmarks, which is what rebuilding a binary does anyway.
 - `search` costs what the search behind `plan` does when the actions are an array. With `actionsFor:` it keeps track of every action by name, which on a set of random problems is several times the cost of the search itself; use `plan` there where the report is not needed.
+- A planner with a `timeBudget`, a `shouldStop` or `stopsWhenTaskIsCancelled` asks once for every 64 states it expands and counts the states for it; neither can be measured against a search that is never stopped. A search that ends within 64 states reads the clock once, when it starts.
 - `plan` does not search for a goal the facts rule out. Going through the actions once beforehand costs about what expanding one state does — 2–6% of a plan of a few steps on `BooleanWorldState`, 6–10% on `RichWorldState` — and saves every state the actions can reach when the goal is one no order of them brings about. It needs the actions as a list: with `actionsFor:` they are known only state by state.
 - A `GOAPAgent` update in an unchanged world makes no search and costs about 64 ns; when a fact the agent has no use for changes, about half a microsecond. The agent searches only when something a search depends on has moved. For hierarchies planned over and over, a `GOAPSubPlanCache` keyed by the facts each sub-planner reads replaces most sub-plan searches with a lookup; keyed by the whole state it only adds work.
 
@@ -398,7 +416,7 @@ The repository carries a benchmark suite as a package of its own:
 swift run -c release --package-path Benchmarks
 ```
 
-It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent and a crowd of agents — 83 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. It also counts what the scenarios do — nodes expanded, answers from the cache, searches an agent makes — and CI compares those counts with `Benchmarks/counters.txt` on every pull request, since unlike a timing they are the same on every machine. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
+It times single operations on a state, planning, goal selection, hierarchies and the sub-plan cache, plan following, the agent and a crowd of agents — 84 benchmarks, each of which first checks that its scenario does what its name says. It can save a run and compare a later one against it (`--json`, `--compare`), which is how to find out whether a change made anything slower. It also counts what the scenarios do — nodes expanded, answers from the cache, searches an agent makes — and CI compares those counts with `Benchmarks/counters.txt` on every pull request, since unlike a timing they are the same on every machine. [Benchmarks/README.md](Benchmarks/README.md) explains how the numbers are made, how far they can be trusted and where they cannot.
 
 A selection from an Apple M4 (ordinary release build, Swift 6, medians):
 

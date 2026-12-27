@@ -9,6 +9,16 @@ public enum GOAPSearchFailure: Error, Equatable, Sendable {
     /// still left to try, so whether a plan exists is unknown. A higher limit
     /// may find one.
     case nodeLimitReached
+
+    /// The search stopped because the time the planner was given for the
+    /// call ran out — see `GOAPPlanner.timeBudget` — with states still left
+    /// to try. Whether a plan exists is unknown.
+    case timeLimitReached
+
+    /// The search was told to stop: `GOAPPlanner.shouldStop` answered
+    /// `true`, or the task it ran in was cancelled and the planner was
+    /// watching for that. Whether a plan exists is unknown.
+    case cancelled
 }
 
 extension GOAPSearchFailure: CustomStringConvertible {
@@ -16,6 +26,8 @@ extension GOAPSearchFailure: CustomStringConvertible {
         switch self {
         case .unreachable: return "goal unreachable"
         case .nodeLimitReached: return "node limit reached"
+        case .timeLimitReached: return "time limit reached"
+        case .cancelled: return "cancelled"
         }
     }
 }
@@ -72,9 +84,10 @@ extension GOAPSearchStatistics: CustomStringConvertible {
 /// `plan` answers "what should the agent do"; a report also answers "why is
 /// there nothing to do" and "how hard was it to find out". When there is no
 /// plan, `failure` tells a goal that cannot be reached apart from a search
-/// that ran out of nodes, `closest` shows how far the actions can take the
-/// agent, and `inapplicableActions` lists the actions that never came into
-/// play — usually the place where the domain is misconfigured.
+/// that ran out of nodes or of time or was told to stop, `closest` shows how
+/// far the actions can take the agent, and `inapplicableActions` lists the
+/// actions that never came into play — usually the place where the domain is
+/// misconfigured.
 public struct GOAPSearchReport<Action: GOAPAction>: Sendable {
     /// The plan, or the reason there is none.
     public let result: Result<GOAPPlan<Action>, GOAPSearchFailure>
@@ -99,9 +112,10 @@ public struct GOAPSearchReport<Action: GOAPAction>: Sendable {
     /// and whose preconditions held in none of them, in the order the search
     /// first met them. After `.unreachable` every reachable state has been
     /// expanded, so these actions can never run from this start: look here
-    /// first for a precondition that nothing establishes. After a success or
-    /// `.nodeLimitReached` the search stopped early, and an action listed here
-    /// may still apply in a state it never got to.
+    /// first for a precondition that nothing establishes. After a success,
+    /// or after `.nodeLimitReached`, `.timeLimitReached` or `.cancelled`,
+    /// the search stopped early, and an action listed here may still apply
+    /// in a state it never got to.
     ///
     /// Actions are told apart by `name`, so give them distinct names.
     public let inapplicableActions: [String]
