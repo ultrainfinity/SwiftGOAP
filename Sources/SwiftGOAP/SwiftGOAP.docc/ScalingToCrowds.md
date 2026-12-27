@@ -159,7 +159,7 @@ hierarchies.submit(for: villager.id) { worker in
 
 Each worker has a cache of its own, and each cache knows only what its worker has met.
 
-Hierarchies planned at once over one set of tasks still slow each other down: four at once take about twice as long for each plan as one alone, on `BooleanWorldState` and without a cache (measured in #46). What they share has not been found yet ([#47](https://github.com/ultrainfinity/SwiftGOAP/issues/47)).
+Hierarchies planned at once over one set of tasks slow each other down more than plain searches do: four at once take 3.8 µs for each plan where one alone takes 1.8 µs, and 2.7 µs against 1.4 µs with a cache for each worker ([#47](https://github.com/ultrainfinity/SwiftGOAP/issues/47)). About half of that is the system's allocator: a hierarchical plan is a few short searches, each with a table, a queue and a plan to allocate, and with `MallocNanoZone=1` in the environment the four take 2.6–2.7 µs each. Some of the rest is the tasks, which every plan made from them refers to. Give the tasks as lists where they do not depend on the state — `tasks:`, and `children:` for a sub-planner — and a level's search only reads them, unless a task has had to be left out after a failed expansion; `tasksFor:` and `childrenFor:` have every state the search expands make a list of its own.
 
 ## What it costs
 

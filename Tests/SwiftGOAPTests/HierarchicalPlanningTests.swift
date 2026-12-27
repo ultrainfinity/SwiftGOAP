@@ -559,3 +559,205 @@ private extension Result {
         return nil
     }
 }
+
+// MARK: - Children that are a list
+
+extension HierarchicalPlanningTests {
+    private func children() -> [GOAPTask<Prim>] { [.primitive(pickup), .primitive(load), .primitive(shoot)] }
+
+    func testASubPlannerGivenAListOfChildrenKeepsItAsAListWithEveryChildInItsPlace() {
+        let listed = GOAPSubPlanner<Prim>(
+            name: "kill", preconditions: fact([]), effects: fact([(2, true)]), children: children()
+        )
+        XCTAssertEqual(listed.fixedChildren?.map(\.index), [0, 1, 2])
+        XCTAssertEqual(listed.fixedChildren?.map(\.name), ["pickupGun", "loadGun", "shootEnemy"])
+        XCTAssertEqual(listed.subActions(in: fact([])).map(\.name), ["pickupGun", "loadGun", "shootEnemy"])
+
+        // With a sub-goal of its own as well.
+        let explicit = GOAPSubPlanner<Prim>(
+            name: "kill", preconditions: fact([]), effects: fact([(2, true)]), children: children(),
+            subGoal: { _ in BooleanWorldState.facts([(2, true)]) }
+        )
+        XCTAssertEqual(explicit.fixedChildren?.map(\.index), [0, 1, 2])
+
+        // Children that depend on the state are no list.
+        let all = children()
+        let generated = GOAPSubPlanner<Prim>(
+            name: "kill", preconditions: fact([]), effects: fact([(2, true)]), childrenFor: { _ in all }
+        )
+        XCTAssertNil(generated.fixedChildren)
+        // Nor are those of a composite that was wrapped, whatever it was:
+        // a wrapper knows its composite's children only state by state.
+        XCTAssertNil(GOAPSubPlanner<Prim>(generated).fixedChildren)
+        XCTAssertNil(GOAPSubPlanner<Prim>(listed).fixedChildren)
+        XCTAssertEqual(GOAPSubPlanner<Prim>(listed).subActions(in: fact([])).map(\.name), ["pickupGun", "loadGun", "shootEnemy"])
+
+        // Costed by its expansion, it is the same sub-planner still.
+        let planner = GOAPPlanner<BooleanWorldState>()
+        XCTAssertEqual(listed.withExpandedCost(using: planner).fixedChildren?.map(\.index), [0, 1, 2])
+        XCTAssertNil(generated.withExpandedCost(using: planner).fixedChildren)
+    }
+
+    func testAListOfChildrenPlansWhatTheSameChildrenFromAClosurePlan() {
+        let all = children()
+        let listed = GOAPSubPlanner<Prim>(
+            name: "kill", cost: 2, preconditions: fact([(3, true)]), effects: fact([(2, true)]), children: all
+        )
+        let generated = GOAPSubPlanner<Prim>(
+            name: "kill", cost: 2, preconditions: fact([(3, true)]), effects: fact([(2, true)]), childrenFor: { _ in all }
+        )
+        let planner = GOAPPlanner<BooleanWorldState>()
+        let goal = fact([(2, true), (4, true)])
+        let report = Prim(name: "report", preconditions: fact([(2, true)]), effects: fact([(4, true)]))
+        func names(_ result: Result<GOAPHierarchicalPlan<Prim>, GOAPHierarchyError>) -> [String]? {
+            (try? result.get())?.flattened.actions.map(\.name)
+        }
+        // Every start over the five facts: with a plan or without, the two say the same.
+        var planned = 0
+        for bits in 0..<32 {
+            var start = BooleanWorldState()
+            for factIndex in 0..<5 { start.set(factIndex, to: bits >> factIndex & 1 == 1) }
+            for recovery in [GOAPHierarchyRecovery.none, .replan(maxAttempts: 2)] {
+                let fromList = planner.planHierarchically(
+                    from: start, goal: goal, tasks: [.primitive(takeCover), .subPlanner(listed), .primitive(report)],
+                    recovery: recovery
+                )
+                let fromClosure = planner.planHierarchically(
+                    from: start, goal: goal, tasks: [.primitive(takeCover), .subPlanner(generated), .primitive(report)],
+                    recovery: recovery
+                )
+                XCTAssertEqual(names(fromList), names(fromClosure), "start \(bits)")
+                XCTAssertEqual(fromList.failure, fromClosure.failure, "start \(bits)")
+                XCTAssertEqual((try? fromList.get())?.states, (try? fromClosure.get())?.states, "start \(bits)")
+                if names(fromList) != nil { planned += 1 }
+            }
+            // And cost the same to expand.
+            XCTAssertEqual(
+                listed.withExpandedCost(using: planner).cost(in: start),
+                generated.withExpandedCost(using: planner).cost(in: start), "start \(bits)"
+            )
+        }
+        XCTAssertGreaterThan(planned, 20)
+    }
+
+    func testATaskLeftOutOfAListIsTheOneThatFailedAndNoOther() {
+        // Two sub-planners promise the enemy dead. The cheap one cannot be
+        // expanded: its only child needs a fact nothing gives. Recovery has
+        // to leave out that one — the second task of the list — and take
+        // the dear one, which is the third.
+        let noWay = Prim(name: "wish", preconditions: fact([(5, true)]), effects: fact([(2, true)]))
+        let cheap = GOAPSubPlanner<Prim>(
+            name: "cheap", cost: 1, preconditions: fact([]), effects: fact([(2, true)]), children: [.primitive(noWay)]
+        )
+        let dear = GOAPSubPlanner<Prim>(
+            name: "dear", cost: 5, preconditions: fact([]), effects: fact([(2, true)]), children: children()
+        )
+        // The first task is of no use until the enemy is dead: it is there
+        // to give the other two places that are not the first.
+        let report = Prim(name: "report", preconditions: fact([(2, true)]), effects: fact([(4, true)]))
+        let tasks: [GOAPTask<Prim>] = [.primitive(report), .subPlanner(cheap), .subPlanner(dear)]
+        let planner = GOAPPlanner<BooleanWorldState>()
+        let start = fact([(0, false), (1, false), (2, false), (3, false), (5, false)])
+        let goal = fact([(2, true)])
+
+        XCTAssertEqual(
+            planner.planHierarchically(from: start, goal: goal, tasks: tasks).failure,
+            .refinementFailed(subPlanner: "cheap", depth: 1)
+        )
+        let recovered = planner.planHierarchically(from: start, goal: goal, tasks: tasks, recovery: .replan(maxAttempts: 1))
+        XCTAssertEqual((try? recovered.get())?.flattened.actions.map(\.name), ["pickupGun", "loadGun", "shootEnemy"])
+        if case .subPlan(let taken, _)? = (try? recovered.get())?.steps.first {
+            XCTAssertEqual(taken.name, "dear")
+        } else {
+            XCTFail("the dear sub-planner was not the step taken")
+        }
+        // The same through a closure, where every state is given its tasks afresh.
+        let generated = planner.planHierarchically(
+            from: start, goal: goal, tasksFor: { _ in tasks }, recovery: .replan(maxAttempts: 1)
+        )
+        XCTAssertEqual((try? generated.get())?.flattened.actions.map(\.name), ["pickupGun", "loadGun", "shootEnemy"])
+    }
+
+    func testTheCostOfAnExpansionIsOfThePlanFoundAtOnceAndNotOfOneRecovered() {
+        // Inside "outer" the cheap way cannot be expanded and the dear one
+        // can. Planned without recovery, as a cost is, "outer" has no
+        // expansion from here, and keeps the cost it declares.
+        let noWay = Prim(name: "wish", preconditions: fact([(5, true)]), effects: fact([(2, true)]))
+        let cheap = GOAPSubPlanner<Prim>(
+            name: "cheap", cost: 1, preconditions: fact([]), effects: fact([(2, true)]), children: [.primitive(noWay)]
+        )
+        let dear = GOAPSubPlanner<Prim>(
+            name: "dear", cost: 5, preconditions: fact([]), effects: fact([(2, true)]), children: children()
+        )
+        let planner = GOAPPlanner<BooleanWorldState>()
+        let start = fact([(0, false), (1, false), (2, false), (5, false)])
+        let both: [GOAPTask<Prim>] = [.subPlanner(cheap), .subPlanner(dear)]
+        for outer in [
+            GOAPSubPlanner<Prim>(name: "outer", cost: 9, preconditions: fact([]), effects: fact([(2, true)]), children: both),
+            GOAPSubPlanner<Prim>(
+                name: "outer", cost: 9, preconditions: fact([]), effects: fact([(2, true)]), childrenFor: { _ in both }
+            ),
+        ] {
+            XCTAssertEqual(outer.withExpandedCost(using: planner).cost(in: start), 9)
+            XCTAssertEqual(outer.withExpandedCost(using: planner, maxDepth: 4).cost(in: start), 9)
+            // With the dear way alone it expands, and costs its three steps.
+            let sure = GOAPSubPlanner<Prim>(
+                name: "outer", cost: 9, preconditions: fact([]), effects: fact([(2, true)]), children: [.subPlanner(dear)]
+            )
+            XCTAssertEqual(sure.withExpandedCost(using: planner).cost(in: start), 3)
+        }
+    }
+
+    func testTheCostOfAnExpansionKeepsToTheDepthAndTheTimeItIsGiven() {
+        let dear = GOAPSubPlanner<Prim>(
+            name: "dear", cost: 5, preconditions: fact([]), effects: fact([(2, true)]), children: children()
+        )
+        let start = fact([(0, false), (1, false), (2, false)])
+        let planner = GOAPPlanner<BooleanWorldState>()
+        let nested: [GOAPTask<Prim>] = [.subPlanner(dear)]
+        for outer in [
+            GOAPSubPlanner<Prim>(name: "outer", cost: 9, preconditions: fact([]), effects: fact([(2, true)]), children: nested),
+            GOAPSubPlanner<Prim>(
+                name: "outer", cost: 9, preconditions: fact([]), effects: fact([(2, true)]), childrenFor: { _ in nested }
+            ),
+        ] {
+            // The children are level 0 and "dear" would be expanded at level 1.
+            XCTAssertEqual(outer.withExpandedCost(using: planner, maxDepth: 1).cost(in: start), 3)
+            XCTAssertEqual(outer.withExpandedCost(using: planner, maxDepth: 0).cost(in: start), 9, "no deeper than it was told")
+            // A planner with no time finds nothing, and the declared cost stands.
+            var hurried = planner
+            hurried.setTimeBudget(0, clock: { 0 })
+            XCTAssertEqual(outer.withExpandedCost(using: hurried).cost(in: start), 9, "no longer than its planner may take")
+            var stopped = planner
+            stopped.maxNodes = 1
+            XCTAssertEqual(outer.withExpandedCost(using: stopped).cost(in: start), 9, "no more nodes than its planner allows")
+        }
+    }
+
+    func testAGoalThatHoldsAlreadyIsAnEmptyPlanHoweverTheTasksAreGiven() {
+        let tasks = children()
+        let planner = GOAPPlanner<BooleanWorldState>()
+        let start = fact([(2, true), (0, false)])
+        let goal = fact([(2, true)])
+        var cache = GOAPSubPlanCache<Prim>()
+        let answers = [
+            planner.planHierarchically(from: start, goal: goal, tasks: tasks),
+            planner.planHierarchically(from: start, goal: goal, tasks: tasks, cache: &cache),
+            planner.planHierarchically(from: start, goal: goal, tasksFor: { _ in tasks }),
+        ]
+        for answer in answers {
+            XCTAssertEqual((try? answer.get())?.steps.count, 0)
+            XCTAssertEqual((try? answer.get())?.states, [start])
+        }
+        // Among goals: one that holds needs no search, and the next one still gets its plan.
+        let held = GOAPGoal<BooleanWorldState>(name: "held", conditions: goal, priority: 1)
+        let wanted = GOAPGoal<BooleanWorldState>(name: "armed", conditions: fact([(0, true)]), priority: 5)
+        let byPriority = planner.planHierarchically(from: start, goals: [held, wanted], tasks: tasks)
+        XCTAssertEqual((try? byPriority.get())?.goal.name, "armed")
+        XCTAssertEqual((try? byPriority.get())?.plan.flattened.actions.map(\.name), ["pickupGun"])
+        let byUtility = planner.planHierarchically(from: start, goals: [wanted, held], tasks: tasks, selectingBy: .maxUtility)
+        XCTAssertEqual((try? byUtility.get())?.plan.flattened.actions.map(\.name), ["pickupGun"])
+        let onlyHeld = planner.planHierarchically(from: start, goals: [held], tasks: tasks)
+        XCTAssertEqual((try? onlyHeld.get())?.plan.steps.count, 0)
+    }
+}

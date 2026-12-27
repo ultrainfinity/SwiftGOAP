@@ -190,7 +190,7 @@ A type of your own that conforms to ``GOAPCompositeAction`` works with `refine` 
 let tasks: [GOAPTask<Prim>] = [.subPlanner(GOAPSubPlanner(MyComposite())), .primitive(radioIn)]
 ```
 
-Task sets don't have to be fixed. `childrenFor:` generates a sub-planner's children per state, and `planHierarchically(from:goal:tasksFor:)` does the same for the top level — the hierarchical counterparts of the `actionsFor:` closure. Both are asked for every state the search visits and must answer the same way each time for the same state.
+Task sets don't have to be fixed. `childrenFor:` generates a sub-planner's children per state, and `planHierarchically(from:goal:tasksFor:)` does the same for the top level — the hierarchical counterparts of the `actionsFor:` closure. Both are asked for every state the search visits and must answer the same way each time for the same state. Use them where the tasks do depend on the state. A level given its tasks as a list (`tasks:`, `children:`) searches over that list as it stands; a level given a closure has a list made, and every task copied into it, for every state it expands — even when the closure hands out the same array each time.
 
 ## Several goals
 

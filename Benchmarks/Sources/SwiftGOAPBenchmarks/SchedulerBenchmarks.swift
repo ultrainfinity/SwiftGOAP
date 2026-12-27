@@ -277,6 +277,75 @@ func addSharedListBenchmarks(to registry: inout Registry) {
         let steps = stepsPlanned(48)
         return steps == Trade.planLength * 48 ? nil : "\(steps) steps where \(Trade.planLength * 48) were planned"
     }) { n in stepsPlanned(n) }
+
+    // Hierarchies. The squad's tasks are one set, and the sub-planners in
+    // it — their names, their children, the closures they are made of —
+    // are the same for every task that plans with them, on whatever
+    // thread. Planned with recovery, so that every member gets a plan.
+    let squadPlanner = GOAPPlanner<BooleanWorldState>()
+    let squadTasks = Squad.tasks
+    let squad = (0..<Squad.situations).map { Squad.member($0) }
+    let recovering = GOAPHierarchyRecovery.replan(maxAttempts: 3)
+    @Sendable func length(_ result: Result<GOAPHierarchicalPlan<Flat>, GOAPHierarchyError>) -> Int {
+        (try? result.get().flattened.count) ?? -1
+    }
+    // What every member's plan adds up to, planned one after another, and
+    // whether every member has one.
+    let lengths = squad.map {
+        length(squadPlanner.planHierarchically(from: $0, goal: Squad.goal, tasks: squadTasks, recovery: recovering))
+    }
+    let stepsOfTheSquad = lengths.reduce(0, +)
+    let everyMemberHasAPlan = lengths.allSatisfy { $0 > 0 }
+    // The caches outlive a sample and stay warm, as they would in a game:
+    // one for each task, which nobody else touches.
+    final class Caches: @unchecked Sendable {
+        var each: [GOAPSubPlanCache<Flat>]
+        init(count: Int) { each = (0..<count).map { _ in GOAPSubPlanCache<Flat>(relevantMasks: Squad.masks) } }
+    }
+    func hierarchiesAtOnce(tasks: Int, plans: Int, caches: Caches?) -> Int {
+        blocking {
+            await withTaskGroup(of: (Int, Int, GOAPSubPlanCache<Flat>?).self) { group in
+                for task in 0..<tasks {
+                    let own = caches?.each[task]
+                    group.addTask(priority: .userInitiated) {
+                        var sum = 0
+                        guard var cache = own else {
+                            for index in 0..<plans {
+                                sum &+= length(squadPlanner.planHierarchically(
+                                    from: squad[index & (Squad.situations - 1)], goal: Squad.goal, tasks: squadTasks,
+                                    recovery: recovering))
+                            }
+                            return (task, sum, nil)
+                        }
+                        for index in 0..<plans {
+                            sum &+= length(squadPlanner.planHierarchically(
+                                from: squad[index & (Squad.situations - 1)], goal: Squad.goal, tasks: squadTasks,
+                                recovery: recovering, cache: &cache))
+                        }
+                        return (task, sum, cache)
+                    }
+                }
+                var total = 0
+                for await (task, sum, cache) in group {
+                    total &+= sum
+                    if let cache { caches?.each[task] = cache }
+                }
+                return total
+            }
+        }
+    }
+    for (name, cached) in [("squad hierarchy, planned over one set of tasks", false),
+                           ("squad hierarchy over one set of tasks, a cache for each task", true)] {
+        for tasks in [1, 2, 4] {
+            let caches = cached ? Caches(count: tasks) : nil
+            let variant = tasks == 1 ? "1 task" : "\(tasks) tasks at once"
+            registry.add("threads", name, variant: variant, unit: "plan each", minimumIterations: 128, check: {
+                let steps = hierarchiesAtOnce(tasks: tasks, plans: Squad.situations, caches: caches)
+                if !everyMemberHasAPlan { return "a member of the squad has no plan" }
+                return steps == stepsOfTheSquad * tasks ? nil : "\(steps) steps where \(stepsOfTheSquad * tasks) were planned"
+            }) { n in hierarchiesAtOnce(tasks: tasks, plans: n, caches: caches) }
+        }
+    }
 }
 
 func addSchedulerBenchmarks(to registry: inout Registry) {

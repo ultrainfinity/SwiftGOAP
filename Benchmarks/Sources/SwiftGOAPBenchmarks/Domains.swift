@@ -372,28 +372,46 @@ enum Squad {
         Flat(name: name, cost: cost, preconditions: .facts(needs), effects: .facts(gives))
     }
 
-    static let arm = GOAPSubPlanner<Flat>(
-        name: "arm", cost: 2,
-        preconditions: .facts([]),
-        effects: .facts([(0, true), (1, true)]),
-        children: [
-            .primitive(act("pickUpGun", [(0, false)], [(0, true)])),
-            .primitive(act("findAmmo", cost: 2, [(5, false)], [(5, true)])),
-            .primitive(act("loadGun", [(0, true), (1, false), (5, true)], [(1, true), (5, false)])),
-        ]
-    )
+    static func makeArm() -> GOAPSubPlanner<Flat> {
+        GOAPSubPlanner<Flat>(
+            name: "arm", cost: 2,
+            preconditions: .facts([]),
+            effects: .facts([(0, true), (1, true)]),
+            children: [
+                .primitive(act("pickUpGun", [(0, false)], [(0, true)])),
+                .primitive(act("findAmmo", cost: 2, [(5, false)], [(5, true)])),
+                .primitive(act("loadGun", [(0, true), (1, false), (5, true)], [(1, true), (5, false)])),
+            ]
+        )
+    }
 
-    static let engage = GOAPSubPlanner<Flat>(
-        name: "engage", cost: 3,
-        preconditions: .facts([(3, true)]),
-        effects: .facts([(2, true)]),
-        children: [
-            .subPlanner(arm),
-            .primitive(act("shoot", [(0, true), (1, true), (8, false)], [(1, false), (2, true)])),
-            .primitive(act("stab", cost: 4, [(6, true), (7, false)], [(2, true)])),
-            .primitive(act("bandage", cost: 2, [(7, true)], [(7, false)])),
+    static func makeEngage(arm: GOAPSubPlanner<Flat>) -> GOAPSubPlanner<Flat> {
+        GOAPSubPlanner<Flat>(
+            name: "engage", cost: 3,
+            preconditions: .facts([(3, true)]),
+            effects: .facts([(2, true)]),
+            children: [
+                .subPlanner(arm),
+                .primitive(act("shoot", [(0, true), (1, true), (8, false)], [(1, false), (2, true)])),
+                .primitive(act("stab", cost: 4, [(6, true), (7, false)], [(2, true)])),
+                .primitive(act("bandage", cost: 2, [(7, true)], [(7, false)])),
+            ]
+        )
+    }
+
+    /// The whole set made afresh: what a game pays that builds its tasks
+    /// for each agent, or each time it plans.
+    static func makeTasks() -> [GOAPTask<Flat>] {
+        [
+            .primitive(act("takeCover", [(3, false)], [(3, true)])),
+            .subPlanner(makeEngage(arm: makeArm())),
+            .primitive(act("callSupport", cost: 6, [(3, true)], [(2, true)])),
+            .primitive(act("radioIn", [(2, true)], [(4, true)])),
         ]
-    )
+    }
+
+    static let arm = makeArm()
+    static let engage = makeEngage(arm: arm)
 
     static let tasks: [GOAPTask<Flat>] = [
         .primitive(act("takeCover", [(3, false)], [(3, true)])),
