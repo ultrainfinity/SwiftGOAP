@@ -182,15 +182,16 @@ final class WatchCrowd {
 /// they plan for agents of one kind. Returns the lengths of the plans,
 /// added up, with -1 for a search that found none.
 func plansAtOnce<Action: GOAPAction>(
-    _ problem: Problem<Action>, planner: GOAPPlanner<Action.State>, tasks: Int, searches: Int
+    _ problem: Problem<Action>, planner: GOAPPlanner<Action.State>, tasks: Int, searches: Int, unshared: Bool = false
 ) -> Int {
     blocking {
         await withTaskGroup(of: Int.self) { group in
             for _ in 0..<tasks {
                 group.addTask(priority: .userInitiated) {
+                    let start = unshared ? problem.start.unshared() : problem.start
                     var sum = 0
                     for _ in 0..<searches {
-                        sum &+= planner.plan(from: problem.start, goal: problem.goal, actions: problem.actions)?.count ?? -1
+                        sum &+= planner.plan(from: start, goal: problem.goal, actions: problem.actions)?.count ?? -1
                     }
                     return sum
                 }
@@ -232,6 +233,50 @@ func addSharedListBenchmarks(to registry: inout Registry) {
             return found == -3 * tasks ? nil : "a plan was found where there is none"
         }) { n in plansAtOnce(rich, planner: richPlanner, tasks: tasks, searches: n) }
     }
+
+    // Numbers are another thing searches can share. A `RichWorldState`
+    // keeps them in storage its copies share until one writes a number,
+    // and here every task starts from a copy of one state: the trader's
+    // errand, whose chores change flags and leave the numbers alone.
+    let trade = Problem<Trade.Step>(start: Trade.start, goal: Trade.goal, actions: Trade.actions)
+    let tradePlanner = GOAPPlanner<RichWorldState<Trade.Fact>>()
+    for tasks in [1, 2, 4] {
+        let variant = tasks == 1 ? "1 task" : "\(tasks) tasks at once"
+        registry.add("threads", "trade, planned from copies of one state with numbers", variant: variant, unit: "plan each",
+                     minimumIterations: 16, check: {
+            let steps = plansAtOnce(trade, planner: tradePlanner, tasks: tasks, searches: 3)
+            return steps == Trade.planLength * 3 * tasks ? nil : "\(steps) steps where \(Trade.planLength * 3 * tasks) were planned"
+        }) { n in plansAtOnce(trade, planner: tradePlanner, tasks: tasks, searches: n) }
+    }
+    // And what `unshared()` is for: each task asks for the state unshared
+    // once, and plans from that.
+    registry.add("threads", "trade, planned from copies of one state with numbers",
+                 variant: "4 tasks at once, each from the state unshared", unit: "plan each", minimumIterations: 16, check: {
+        let steps = plansAtOnce(trade, planner: tradePlanner, tasks: 4, searches: 3, unshared: true)
+        return steps == Trade.planLength * 12 ? nil : "\(steps) steps where \(Trade.planLength * 12) were planned"
+    }) { n in plansAtOnce(trade, planner: tradePlanner, tasks: 4, searches: n, unshared: true) }
+
+    // The same errand asked of a scheduler, every request from a copy of
+    // the one state: how often an answer comes when the workers are all
+    // at it — the time for every answer, divided by how many there were.
+    let errands = GOAPPlanScheduler<Int, GOAPSearchReport<Trade.Step>>(maxConcurrentSearches: benchmarkWorkers)
+    let stepsPlanned: @Sendable (Int) -> Int = { requests in
+        for id in 0..<requests {
+            errands.submitSearch(for: id, from: Trade.start, goal: Trade.goal, actions: Trade.actions, planner: tradePlanner)
+        }
+        let answers = blocking {
+            await errands.waitUntilIdle()
+            return await errands.drainCompleted()
+        }
+        var steps = 0
+        for answer in answers { steps &+= answer.output.plan?.count ?? -1 }
+        return steps
+    }
+    registry.add("threads", "trade, searched for by a scheduler from copies of one state with numbers",
+                 variant: "\(benchmarkWorkers) workers", unit: "search", minimumIterations: 64, check: {
+        let steps = stepsPlanned(48)
+        return steps == Trade.planLength * 48 ? nil : "\(steps) steps where \(Trade.planLength * 48) were planned"
+    }) { n in stepsPlanned(n) }
 }
 
 func addSchedulerBenchmarks(to registry: inout Registry) {

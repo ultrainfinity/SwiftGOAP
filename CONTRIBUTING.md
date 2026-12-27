@@ -16,7 +16,7 @@ swift test
 ## Running tests
 
 ```bash
-swift test                                              # all 532 tests
+swift test                                              # all 543 tests
 swift test --filter FuzzTests                           # the randomised checks of planner, agent and hierarchies
 SWIFTGOAP_FUZZ_SEED=0x5eed SWIFTGOAP_FUZZ_ITERATIONS=5000 swift test --filter FuzzTests   # other problems, and more of them
 swift test --filter PerformanceTests                    # XCTMeasure baselines (macOS only)

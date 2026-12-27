@@ -709,3 +709,106 @@ final class PlanSchedulerTests: XCTestCase {
         XCTAssertEqual(answers.map(\.output), [0, 1, 2, 3, 4, 5])
     }
 }
+
+// MARK: - A state of the worker's own
+
+/// A state that says whether it has been unshared: `own` is no part of
+/// what it is, only a mark that `unshared()` leaves and every state that
+/// comes of it carries on.
+private struct Stamped: WorldState {
+    var bits: UInt64
+    var own = false
+
+    func satisfies(_ conditions: UInt64) -> Bool { bits & conditions == conditions }
+    func applying(_ effects: UInt64) -> Stamped { Stamped(bits: bits | effects, own: own) }
+    func heuristicDistance(to conditions: UInt64) -> Int { (conditions & ~bits).nonzeroBitCount }
+    func unshared() -> Stamped {
+        timesUnshared.change { $0 += 1 }
+        return Stamped(bits: bits, own: true)
+    }
+
+    static func == (lhs: Stamped, rhs: Stamped) -> Bool { lhs.bits == rhs.bits }
+    func hash(into hasher: inout Hasher) { hasher.combine(bits) }
+}
+
+/// How often a `Stamped` state has been asked for itself unshared.
+private let timesUnshared = PlanSchedulerTests.Shared(0)
+
+private typealias Stamp = BasicAction<Stamped>
+
+extension PlanSchedulerTests {
+    private static let stamps: [Stamp] = [
+        Stamp(name: "one", cost: 1, preconditions: 0b000, effects: 0b001),
+        Stamp(name: "two", cost: 1, preconditions: 0b001, effects: 0b010),
+        Stamp(name: "three", cost: 1, preconditions: 0b011, effects: 0b100),
+    ]
+
+    func testASearchAskedForIsMadeFromTheStateUnshared() async {
+        let scheduler = GOAPPlanScheduler<Int, GOAPSearchReport<Stamp>>(maxConcurrentSearches: 2)
+        let start = Stamped(bits: 0)
+        scheduler.submitSearch(for: 1, from: start, goal: 0b100, actions: Self.stamps)
+        // One that fails says where it got to, from the unshared state as well.
+        scheduler.submitSearch(for: 2, from: start, goal: 0b1000, actions: Self.stamps)
+        await scheduler.waitUntilIdle()
+        let reports = Dictionary(uniqueKeysWithValues: await scheduler.drainCompleted().map { ($0.id, $0.output) })
+
+        XCTAssertEqual(reports[1]?.plan?.actions.map(\.name), ["one", "two", "three"])
+        XCTAssertEqual(reports[1]?.plan?.states.map(\.own), [true, true, true, true])
+        XCTAssertNil(reports[2]?.plan)
+        XCTAssertEqual(reports[2]?.closest.states.allSatisfy(\.own), true)
+        // The planner itself searches from the state it is given, as it is.
+        let direct = GOAPPlanner<Stamped>().search(from: start, goal: 0b100, actions: Self.stamps)
+        XCTAssertEqual(direct.plan?.states.map(\.own), [false, false, false, false])
+        XCTAssertEqual(direct.statistics, reports[1]?.statistics)
+        XCTAssertFalse(start.own)
+    }
+
+    func testAnAgentSentToAWorkerObservesTheStateUnshared() async {
+        let scheduler = GOAPPlanScheduler<Int, GOAPAgentTurn<Stamp>>(maxConcurrentSearches: 1)
+        let goal = GOAPGoal<Stamped>(name: "all", conditions: 0b100)
+        var agent = GOAPAgent<Stamp>(goals: [goal], actions: Self.stamps)
+        agent.update(observing: Stamped(bits: 0), searching: false)
+        XCTAssertTrue(agent.hasUnansweredSearches)
+
+        scheduler.submitUpdate(for: 1, of: agent, observing: Stamped(bits: 0))
+        await scheduler.waitUntilIdle()
+        guard let turn = await scheduler.drainCompleted().first?.output else { return XCTFail("no answer") }
+        XCTAssertEqual(turn.update.started?.name, "one")
+        XCTAssertEqual(turn.agent.plan?.states.map(\.own), [true, true, true, true])
+
+        // Updated at home, the same agent plans from the state as it is.
+        agent.update(observing: Stamped(bits: 0))
+        XCTAssertEqual(agent.plan?.states.map(\.own), [false, false, false, false])
+        XCTAssertEqual(agent.plan?.actions.map(\.name), turn.agent.plan?.actions.map(\.name))
+    }
+
+    func testTheStateIsUnsharedWhenTheWorkRunsAndNotWhenItIsAskedFor() async {
+        let searches = GOAPPlanScheduler<Int, GOAPSearchReport<Stamp>>(maxConcurrentSearches: 1)
+        let updates = GOAPPlanScheduler<Int, GOAPAgentTurn<Stamp>>(maxConcurrentSearches: 1)
+        let go = Shared(false)
+        // The one worker of each is held, so what is asked for next can only wait.
+        searches.submit(for: 0) {
+            Self.wait(for: go)
+            return GOAPPlanner<Stamped>().search(from: Stamped(bits: 0), goal: 0, actions: Self.stamps)
+        }
+        var agent = GOAPAgent<Stamp>(goals: [GOAPGoal(name: "all", conditions: 0b100)], actions: Self.stamps)
+        let said = agent.update(observing: Stamped(bits: 0), searching: false)
+        let held = agent
+        updates.submit(for: 0) {
+            Self.wait(for: go)
+            return GOAPAgentTurn(agent: held, update: said)
+        }
+
+        let before = timesUnshared.now
+        searches.submitSearch(for: 1, from: Stamped(bits: 0), goal: 0b100, actions: Self.stamps)
+        updates.submitUpdate(for: 1, of: agent, observing: Stamped(bits: 0))
+        // Time enough for both to have been taken in, had there been a worker for them.
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(timesUnshared.now, before, "asking copies nothing: that is for the worker")
+
+        go.change { $0 = true }
+        await searches.waitUntilIdle()
+        await updates.waitUntilIdle()
+        XCTAssertEqual(timesUnshared.now, before + 2, "once for the search, once for the update")
+    }
+}
