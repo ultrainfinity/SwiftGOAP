@@ -105,6 +105,19 @@ func addHierarchyBenchmarks(to registry: inout Registry) {
         return sum
     }
 
+    // What it costs to make the tasks, for whoever makes them more than
+    // once: two sub-planners, one inside the other, and nine primitives.
+    registry.add("hierarchy", "making the set of tasks (2 sub-planners, 9 primitives)", unit: "set", check: {
+        let made = Squad.makeTasks()
+        let plan = planner.planHierarchically(from: members[0], goal: goal, tasks: made, recovery: recovering)
+        let same = planner.planHierarchically(from: members[0], goal: goal, tasks: tasks, recovery: recovering)
+        return length(plan) > 0 && length(plan) == length(same) ? nil : "a set made afresh plans otherwise than the one kept"
+    }) { n in
+        var sum = 0
+        for _ in 0..<n { sum &+= Squad.makeTasks().count }
+        return sum
+    }
+
     // The cache. Each iteration plans for a squad member nobody has seen
     // before: the situation recurs, the facts the tasks ignore never do. The
     // caches are created once and stay warm, as they would in a game. Plans

@@ -180,7 +180,11 @@ public struct GOAPHierarchicalPlan<Primitive: GOAPAction>: Sendable {
     @inlinable
     public var flattened: GOAPPlan<Primitive> {
         var actions: [Primitive] = []
-        var trajectory: [Primitive.State] = [states[0]]
+        var trajectory: [Primitive.State] = []
+        // At least a step for every step of this level.
+        actions.reserveCapacity(steps.count)
+        trajectory.reserveCapacity(steps.count + 1)
+        trajectory.append(states[0])
         for (i, step) in steps.enumerated() {
             switch step {
             case .primitive(let action):

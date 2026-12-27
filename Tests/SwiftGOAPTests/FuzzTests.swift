@@ -946,6 +946,38 @@ final class FuzzTests: XCTestCase {
             // The same call gives the same answer.
             XCTAssertEqual(outcome(planner.planHierarchically(from: start, goal: goal, tasks: tasks)), outcome(plain), at)
 
+            // The same tasks with their children handed out by closures,
+            // and the same list handed out by one: a level then gets its
+            // tasks state by state, where a list is searched as it stands.
+            // Every mixture of the two has to plan what the lists plan.
+            func loosened(_ task: Task) -> Task {
+                guard case .subPlanner(let subPlanner) = task else { return task }
+                let children = subPlanner.subActions(in: start).map(loosened)
+                return .subPlanner(GOAPSubPlanner(
+                    name: subPlanner.name, cost: subPlanner.cost, preconditions: subPlanner.preconditions,
+                    effects: subPlanner.effects, childrenFor: { _ in children }
+                ))
+            }
+            let unlisted = tasks.map(loosened)
+            for (recovery, expected, with) in [
+                (GOAPHierarchyRecovery.none, plain, "no recovery"), (.replan(maxAttempts: 3), replanned, "recovery"),
+            ] {
+                let closuresBelow = planner.planHierarchically(from: start, goal: goal, tasks: unlisted, recovery: recovery)
+                XCTAssertEqual(outcome(closuresBelow), outcome(expected), "\(at), \(with), children from closures")
+                let closureAbove = planner.planHierarchically(
+                    from: start, goal: goal, tasksFor: { _ in tasks }, recovery: recovery
+                )
+                XCTAssertEqual(outcome(closureAbove), outcome(expected), "\(at), \(with), tasks from a closure")
+                let closuresThroughout = planner.planHierarchically(
+                    from: start, goal: goal, tasksFor: { _ in unlisted }, recovery: recovery
+                )
+                XCTAssertEqual(outcome(closuresThroughout), outcome(expected), "\(at), \(with), closures throughout")
+                if case .success(let plan) = closuresThroughout, case .success(let listed) = expected {
+                    XCTAssertEqual(plan.flattened.states, listed.flattened.states, "\(at), \(with)")
+                    XCTAssertEqual(plan.states, listed.states, "\(at), \(with)")
+                }
+            }
+
             // Through a cache: the same answers, the first time and again.
             var cache = GOAPSubPlanCache<Flat>()
             for round in 0..<2 {

@@ -111,6 +111,12 @@ extension GOAPCompositeAction where State: PinnableWorldState {
 /// It is also the form every composite takes inside a task set: wrap a
 /// hand-written `GOAPCompositeAction` with `init(_:)` to put it in a
 /// `GOAPTask` and have `planHierarchically` expand it.
+///
+/// Give the children as a list (`children:`) where they do not depend on
+/// the state. `planHierarchically` then searches a sub-planner's level
+/// over that list as it stands. Children from a closure (`childrenFor:`,
+/// or a wrapped composite) are asked for in every state the search
+/// expands, and a list is made of them there, each task copied into it.
 public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendable {
     public typealias State = Primitive.State
     public typealias SubAction = GOAPTask<Primitive>
@@ -123,9 +129,44 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     /// The least `cost(in:)` returns: `cost` itself when no `dynamicCost` was
     /// given, otherwise the bound passed to the initializer (0 by default).
     public let minimumCost: Int
-    @usableFromInline let resolveCost: (@Sendable (State) -> Int)?
-    @usableFromInline let resolveChildren: @Sendable (State) -> [GOAPTask<Primitive>]
-    @usableFromInline let resolveSubGoal: @Sendable (State) -> State.Conditions
+    /// The closures a sub-planner is made of, and its children where they
+    /// are a list, behind one reference. A sub-planner is copied into every
+    /// plan it is a step of: with these as stored properties each copy
+    /// counted a reference for every one of them, and with one reference
+    /// it counts one.
+    @usableFromInline let parts: Parts
+
+    @usableFromInline
+    final class Parts: Sendable {
+        @usableFromInline let resolveCost: (@Sendable (Primitive.State) -> Int)?
+        @usableFromInline let resolveChildren: @Sendable (Primitive.State) -> [GOAPTask<Primitive>]
+        @usableFromInline let resolveSubGoal: @Sendable (Primitive.State) -> Primitive.State.Conditions
+        /// The children when they are the same in every state, each with
+        /// its place among them: the list a level of `planHierarchically`
+        /// searches over. A search only reads a list it is given, where
+        /// children that come from `resolveChildren` are an array handed
+        /// out, and copied task by task, for every state the search
+        /// expands. `nil` for children that depend on the state.
+        @usableFromInline let fixedChildren: [GOAPIndexedTask<Primitive>]?
+
+        @inlinable
+        init(
+            resolveCost: (@Sendable (Primitive.State) -> Int)?,
+            resolveChildren: @escaping @Sendable (Primitive.State) -> [GOAPTask<Primitive>],
+            resolveSubGoal: @escaping @Sendable (Primitive.State) -> Primitive.State.Conditions,
+            fixedChildren: [GOAPIndexedTask<Primitive>]?
+        ) {
+            self.resolveCost = resolveCost
+            self.resolveChildren = resolveChildren
+            self.resolveSubGoal = resolveSubGoal
+            self.fixedChildren = fixedChildren
+        }
+    }
+
+    @inlinable var resolveCost: (@Sendable (State) -> Int)? { parts.resolveCost }
+    @inlinable var resolveChildren: @Sendable (State) -> [GOAPTask<Primitive>] { parts.resolveChildren }
+    @inlinable var resolveSubGoal: @Sendable (State) -> State.Conditions { parts.resolveSubGoal }
+    @inlinable var fixedChildren: [GOAPIndexedTask<Primitive>]? { parts.fixedChildren }
 
     /// Creates a sub-planner whose children are generated per state.
     ///
@@ -148,6 +189,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
     ///     asked for every state the sub-plan search visits.
     ///   - subGoal: The sub-plan's goal, computed from the state the
     ///     sub-planner starts in.
+    @inlinable
     public init(
         name: String,
         cost: Int = 1,
@@ -156,6 +198,38 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
         preconditions: State.Conditions,
         effects: State.Effects,
         childrenFor: @escaping @Sendable (State) -> [GOAPTask<Primitive>],
+        subGoal: @escaping @Sendable (State) -> State.Conditions
+    ) {
+        self.init(
+            name: name,
+            cost: cost,
+            dynamicCost: dynamicCost,
+            minimumCost: minimumCost,
+            preconditions: preconditions,
+            effects: effects,
+            childrenFor: childrenFor,
+            fixedChildren: nil,
+            subGoal: subGoal
+        )
+    }
+
+    /// Every initializer comes here. `fixedChildren` is the list
+    /// `childrenFor` returns in every state, or `nil` when it has none.
+    ///
+    /// The initializers are inlinable, this one included: one that is
+    /// given a list numbers its children, and compiled for the caller's
+    /// own action type that is a third of what it costs as code that
+    /// works for any.
+    @inlinable
+    init(
+        name: String,
+        cost: Int,
+        dynamicCost: (@Sendable (State) -> Int)?,
+        minimumCost: Int?,
+        preconditions: State.Conditions,
+        effects: State.Effects,
+        childrenFor: @escaping @Sendable (State) -> [GOAPTask<Primitive>],
+        fixedChildren: [GOAPIndexedTask<Primitive>]?,
         subGoal: @escaping @Sendable (State) -> State.Conditions
     ) {
         if let minimumCost,
@@ -168,15 +242,17 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
         self.name = name
         self.cost = cost
         self.minimumCost = minimumCost ?? (dynamicCost == nil ? cost : 0)
-        self.resolveCost = dynamicCost
         self.preconditions = preconditions
         self.effects = effects
-        self.resolveChildren = childrenFor
-        self.resolveSubGoal = subGoal
+        self.parts = Parts(
+            resolveCost: dynamicCost, resolveChildren: childrenFor, resolveSubGoal: subGoal,
+            fixedChildren: fixedChildren
+        )
     }
 
     /// Creates a sub-planner with a fixed set of children and an explicit
     /// sub-goal. Works with any `WorldState`.
+    @inlinable
     public init(
         name: String,
         cost: Int = 1,
@@ -195,12 +271,14 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
             preconditions: preconditions,
             effects: effects,
             childrenFor: { _ in children },
+            fixedChildren: GOAPIndexedTask.numbering(children),
             subGoal: subGoal
         )
     }
 
     /// Wraps a composite whose sub-actions are already tasks, keeping its
     /// name, costs, cost bound, conditions, sub-actions and sub-goal.
+    @inlinable
     public init<Composite: GOAPCompositeAction>(_ composite: Composite)
     where Composite.SubAction == GOAPTask<Primitive> {
         self.init(
@@ -217,6 +295,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
 
     /// Wraps a composite whose sub-actions are all primitives, keeping its
     /// name, costs, cost bound, conditions, sub-actions and sub-goal.
+    @inlinable
     public init<Composite: GOAPCompositeAction>(_ composite: Composite)
     where Composite.SubAction == Primitive {
         self.init(
@@ -233,12 +312,13 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
 
     @inlinable
     public func cost(in state: State) -> Int {
-        resolveCost?(state) ?? cost
+        parts.resolveCost?(state) ?? cost
     }
 
     /// What is wrong with `minimumCost` as the bound of a sub-planner with
     /// this `cost`, or `nil` when it can be true: not negative, and not above
     /// a cost that never changes.
+    @usableFromInline
     static func boundViolation(
         name: String,
         cost: Int,
@@ -256,12 +336,12 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
 
     @inlinable
     public func subActions(in state: State) -> [GOAPTask<Primitive>] {
-        resolveChildren(state)
+        parts.resolveChildren(state)
     }
 
     @inlinable
     public func subGoal(from state: State) -> State.Conditions {
-        resolveSubGoal(state)
+        parts.resolveSubGoal(state)
     }
 
     /// A copy whose cost in a state is the cost of the primitives it expands
@@ -284,12 +364,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
             name: name,
             cost: cost,
             dynamicCost: { state in
-                let expansion = planner.planHierarchically(
-                    from: state,
-                    goal: base.subGoal(from: state),
-                    tasksFor: { base.subActions(in: $0) },
-                    maxDepth: maxDepth
-                )
+                let expansion = planner.planChildren(of: base, from: state, maxDepth: maxDepth)
                 if case .success(let plan) = expansion {
                     return plan.flattened.totalCost
                 }
@@ -300,6 +375,7 @@ public struct GOAPSubPlanner<Primitive: GOAPAction>: GOAPCompositeAction, Sendab
             preconditions: preconditions,
             effects: effects,
             childrenFor: resolveChildren,
+            fixedChildren: fixedChildren,
             subGoal: resolveSubGoal
         )
     }
@@ -309,6 +385,7 @@ extension GOAPSubPlanner where Primitive.State: PinnableWorldState {
     /// Creates a sub-planner with a fixed set of children whose sub-plan aims
     /// at its own `effects`, pinned to the values they produce in the state
     /// the sub-planner starts in.
+    @inlinable
     public init(
         name: String,
         cost: Int = 1,
@@ -326,12 +403,14 @@ extension GOAPSubPlanner where Primitive.State: PinnableWorldState {
             preconditions: preconditions,
             effects: effects,
             childrenFor: { _ in children },
+            fixedChildren: GOAPIndexedTask.numbering(children),
             subGoal: { $0.applying(effects).conditions(pinning: effects) }
         )
     }
 
     /// Creates a sub-planner whose children are generated per state and whose
     /// sub-plan aims at its own pinned `effects`.
+    @inlinable
     public init(
         name: String,
         cost: Int = 1,

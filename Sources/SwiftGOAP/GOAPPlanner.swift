@@ -741,12 +741,20 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         recovery: GOAPHierarchyRecovery = .none
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
-        planHierarchically(
+        var none = GOAPSubPlanCache<Primitive>.off
+        var stop = makeStop()
+        return planLevel(
             from: start,
             goal: goal,
+            // A goal that holds already is no search, and wants no list.
+            fixed: start.satisfies(goal) ? nil : GOAPIndexedTask.numbering(tasks),
             tasksFor: { _ in tasks },
+            owner: nil,
+            depth: 0,
             maxDepth: maxDepth,
-            recovery: recovery
+            recovery: recovery,
+            cache: &none,
+            stop: &stop
         )
     }
 
@@ -764,13 +772,18 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         cache: inout GOAPSubPlanCache<Primitive>
     ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
     where Primitive.State == State {
-        planHierarchically(
+        var stop = makeStop()
+        return planLevel(
             from: start,
             goal: goal,
+            fixed: start.satisfies(goal) ? nil : GOAPIndexedTask.numbering(tasks),
             tasksFor: { _ in tasks },
+            owner: nil,
+            depth: 0,
             maxDepth: maxDepth,
             recovery: recovery,
-            cache: &cache
+            cache: &cache,
+            stop: &stop
         )
     }
 
@@ -795,6 +808,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         return planLevel(
             from: start,
             goal: goal,
+            fixed: nil,
             tasksFor: tasksFor,
             owner: nil,
             depth: 0,
@@ -821,6 +835,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         return planLevel(
             from: start,
             goal: goal,
+            fixed: nil,
             tasksFor: tasksFor,
             owner: nil,
             depth: 0,
@@ -864,6 +879,7 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         let result = planLevel(
             from: state,
             goal: subPlanner.subGoal(from: state),
+            fixed: subPlanner.fixedChildren,
             tasksFor: { subPlanner.subActions(in: $0) },
             owner: subPlanner.name,
             depth: depth,
@@ -938,11 +954,16 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         // One call, one allowance of time, whatever the number of goals.
         var stop = makeStop()
         var stopFailure: GOAPHierarchyError? = nil
+        // One list for every goal, made for the first that needs a search.
+        var numbered: [GOAPIndexedTask<Primitive>]? = nil
 
         for goal in goals.sorted(by: { $0.priority > $1.priority }) {
+            let holds = start.satisfies(goal.conditions)
+            if !holds, numbered == nil { numbered = GOAPIndexedTask.numbering(tasks) }
             let result = planLevel(
                 from: start,
                 goal: goal.conditions,
+                fixed: holds ? nil : numbered,
                 tasksFor: { _ in tasks },
                 owner: nil,
                 depth: 0,
@@ -981,12 +1002,46 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         return .failure(stopFailure ?? firstFailure ?? .noPlan)
     }
 
+    /// The children of `subPlanner` planned as a level of their own from
+    /// `state`, with everything below expanded: what `withExpandedCost`
+    /// charges for.
+    @inlinable
+    func planChildren<Primitive: GOAPAction>(
+        of subPlanner: GOAPSubPlanner<Primitive>,
+        from state: State,
+        maxDepth: Int
+    ) -> Result<GOAPHierarchicalPlan<Primitive>, GOAPHierarchyError>
+    where Primitive.State == State {
+        var none = GOAPSubPlanCache<Primitive>.off
+        var stop = makeStop()
+        return planLevel(
+            from: state,
+            goal: subPlanner.subGoal(from: state),
+            fixed: subPlanner.fixedChildren,
+            tasksFor: { subPlanner.subActions(in: $0) },
+            owner: nil,
+            depth: 0,
+            maxDepth: maxDepth,
+            recovery: .none,
+            cache: &none,
+            stop: &stop
+        )
+    }
+
     /// Plans one level of a hierarchy and expands its sub-planners. `owner` is
     /// the sub-planner this level belongs to, or `nil` at the top.
+    ///
+    /// `fixed` is the level's tasks, each with its place, when they are the
+    /// same in every state; `tasksFor` gives them state by state. A search
+    /// over `fixed` only reads it. A search over what `tasksFor` returns
+    /// has every state it expands make a list, and copy each task into it —
+    /// a sub-planner with the closures it is made of, which are the same
+    /// ones for every thread that plans with these tasks.
     @inlinable
     func planLevel<Primitive: GOAPAction>(
         from start: State,
         goal: State.Conditions,
+        fixed: [GOAPIndexedTask<Primitive>]?,
         tasksFor: (State) -> [GOAPTask<Primitive>],
         owner: String?,
         depth: Int,
@@ -1003,7 +1058,22 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         func searchLevel(
             from state: State
         ) -> Result<GOAPPlan<GOAPIndexedTask<Primitive>>, GOAPSearchFailure> {
-            runSearch(from: state, goal: goal, actionsFor: { node in
+            if let fixed {
+                // Nothing left out anywhere: the list as it is.
+                if excluded.isEmpty {
+                    return runSearch(
+                        from: state, goal: goal, fixed: fixed, actionsFor: { _ in [] },
+                        trackingActions: false, stop: &stop
+                    ).result
+                }
+                // Something is left out in some state: the list wherever it
+                // is whole, and what is left of it where it is not.
+                return runSearch(from: state, goal: goal, actionsFor: { node in
+                    guard let skip = excluded[node] else { return fixed }
+                    return fixed.filter { !skip.contains($0.index) }
+                }, trackingActions: false, stop: &stop).result
+            }
+            return runSearch(from: state, goal: goal, actionsFor: { node in
                 let skip = excluded[node]
                 var offered: [GOAPIndexedTask<Primitive>] = []
                 for (index, task) in tasksFor(node).enumerated() where skip?.contains(index) != true {
@@ -1039,7 +1109,12 @@ public struct GOAPPlanner<State: WorldState>: Sendable {
         }
 
         var steps: [GOAPHierarchicalPlan<Primitive>.Step] = []
-        var states: [State] = [start]
+        var states: [State] = []
+        // Room for the plan as it was found: each array is then made once,
+        // and grows only if the level has to be planned again.
+        steps.reserveCapacity(pending.count)
+        states.reserveCapacity(pending.count + 1)
+        states.append(start)
         var actual = start
         var cursor = 0
         var segmentStart = 0
@@ -1238,6 +1313,15 @@ struct GOAPIndexedTask<Primitive: GOAPAction>: GOAPAction {
     init(index: Int, task: GOAPTask<Primitive>) {
         self.index = index
         self.task = task
+    }
+
+    /// `tasks`, each with its place among them.
+    @inlinable
+    static func numbering(_ tasks: [GOAPTask<Primitive>]) -> [GOAPIndexedTask<Primitive>] {
+        var numbered: [GOAPIndexedTask<Primitive>] = []
+        numbered.reserveCapacity(tasks.count)
+        for index in tasks.indices { numbered.append(GOAPIndexedTask(index: index, task: tasks[index])) }
+        return numbered
     }
 
     @inlinable var name: String { task.name }
