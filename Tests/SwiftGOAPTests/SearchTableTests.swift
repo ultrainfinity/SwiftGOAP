@@ -225,10 +225,12 @@ final class SearchTableTests: XCTestCase {
     }
 
     func testRandomProblemsGetTheSameAnswersAsBefore() {
-        var generator = Generator(state: 0x7AB1E_0F_57A7E5)
+        let fuzz = Fuzz(self, seed: 0x7AB1E_0F_57A7E5, cases: 600)
+        var generator = fuzz.generator
         var coverage = Coverage()
 
-        for index in 0..<600 {
+        for index in 0..<fuzz.cases {
+            fuzz.begin(index)
             let problem = Self.booleanProblem(index, &generator)
             let actions = problem.actions
             let planner = GOAPPlanner<BooleanWorldState>(maxNodes: problem.maxNodes)
@@ -252,15 +254,17 @@ final class SearchTableTests: XCTestCase {
 
             coverage.note(expected.statistics, expected.failure, steps: expected.plan?.count)
         }
-
-        // All three endings, paths that were improved on after the fact, and
-        // searches big enough to make the table grow several times over. The
-        // floors are far below what this seed gives.
-        XCTAssertGreaterThan(coverage.plans, 100)
-        XCTAssertGreaterThan(coverage.unreachable, 100)
-        XCTAssertGreaterThan(coverage.gaveUp, 15)
-        XCTAssertGreaterThan(coverage.reopened, 50)
-        XCTAssertGreaterThan(coverage.mostStates, 600)
+        fuzz.finish()
+        if fuzz.isStandard {
+            // All three endings, paths that were improved on after the fact, and
+            // searches big enough to make the table grow several times over. The
+            // floors are far below what this seed gives.
+            XCTAssertGreaterThan(coverage.plans, 100)
+            XCTAssertGreaterThan(coverage.unreachable, 100)
+            XCTAssertGreaterThan(coverage.gaveUp, 15)
+            XCTAssertGreaterThan(coverage.reopened, 50)
+            XCTAssertGreaterThan(coverage.mostStates, 600)
+        }
     }
 
     /// `inapplicableActions` goes by name, however the search keeps track:
@@ -385,10 +389,12 @@ final class SearchTableTests: XCTestCase {
     /// that apply there, in an order that depends on the state, so that an
     /// action's place in its list says nothing about it elsewhere.
     func testListsBuiltForEachStateGetTheSameAnswersAsBefore() {
-        var generator = Generator(state: 0x115_75_0F_AC7105)
+        let fuzz = Fuzz(self, seed: 0x115_75_0F_AC7105, cases: 400)
+        var generator = fuzz.generator
         var coverage = Coverage()
 
-        for index in 0..<400 {
+        for index in 0..<fuzz.cases {
+            fuzz.begin(index)
             let problem = Self.booleanProblem(index, &generator)
             let actions = problem.actions
             let offer: (BooleanWorldState) -> [Priced<BooleanWorldState>] = { state in
@@ -409,21 +415,25 @@ final class SearchTableTests: XCTestCase {
             XCTAssertEqual(found, expected, "problem \(index)")
             coverage.note(expected.statistics, expected.failure, steps: expected.plan?.count)
         }
-
-        XCTAssertGreaterThan(coverage.plans, 60)
-        XCTAssertGreaterThan(coverage.unreachable, 60)
-        XCTAssertGreaterThan(coverage.gaveUp, 8)
-        XCTAssertGreaterThan(coverage.reopened, 20)
+        fuzz.finish()
+        if fuzz.isStandard {
+            XCTAssertGreaterThan(coverage.plans, 60)
+            XCTAssertGreaterThan(coverage.unreachable, 60)
+            XCTAssertGreaterThan(coverage.gaveUp, 8)
+            XCTAssertGreaterThan(coverage.reopened, 20)
+        }
     }
 
     /// A closure may answer differently each time it is asked, even about the
     /// same state. The plan still has to be one that works: every step taken
     /// from the list its state was offered at the time.
     func testAListThatChangesBetweenCallsStillGivesAPlanThatHolds() {
-        var generator = Generator(state: 0xF1C_C1E)
+        let fuzz = Fuzz(self, seed: 0xF1C_C1E, cases: 300)
+        var generator = fuzz.generator
         var plans = 0
 
-        for index in 0..<300 {
+        for index in 0..<fuzz.cases {
+            fuzz.begin(index)
             let problem = Self.booleanProblem(index, &generator)
             let actions = problem.actions
 
@@ -459,14 +469,19 @@ final class SearchTableTests: XCTestCase {
                 plans += 1
             }
         }
-        XCTAssertGreaterThan(plans, 50)
+        fuzz.finish()
+        if fuzz.isStandard {
+            XCTAssertGreaterThan(plans, 50)
+        }
     }
 
     func testRandomProblemsOverMixedFactsGetTheSameAnswersAsBefore() {
-        var generator = Generator(state: 0x51C4_D1FF_0002)
+        let fuzz = Fuzz(self, seed: 0x51C4_D1FF_0002, cases: 240)
+        var generator = fuzz.generator
         var coverage = Coverage()
 
-        for index in 0..<240 {
+        for index in 0..<fuzz.cases {
+            fuzz.begin(index)
             let problem = MixedProblem.random(&generator).library
             let maxNodes = index % 2 == 0 ? 300 : 1_200
 
@@ -484,11 +499,13 @@ final class SearchTableTests: XCTestCase {
             )
             coverage.note(expected.statistics, expected.failure, steps: expected.plan?.count)
         }
-
-        XCTAssertGreaterThan(coverage.plans, 25)
-        XCTAssertGreaterThan(coverage.unreachable, 10)
-        XCTAssertGreaterThan(coverage.gaveUp, 10)
-        XCTAssertGreaterThan(coverage.mostStates, 1_000)
+        fuzz.finish()
+        if fuzz.isStandard {
+            XCTAssertGreaterThan(coverage.plans, 25)
+            XCTAssertGreaterThan(coverage.unreachable, 10)
+            XCTAssertGreaterThan(coverage.gaveUp, 10)
+            XCTAssertGreaterThan(coverage.mostStates, 1_000)
+        }
     }
 
     // MARK: - Whatever the hash is like
